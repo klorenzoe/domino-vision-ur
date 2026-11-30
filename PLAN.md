@@ -138,13 +138,15 @@ Casos sin resultado (los campos de la zona van en `null`):
 ```
 Captura (1 frame por consulta de N, robot en "home")
  └─► [A] Detección ArUco → homografía H (recalculada en cada captura) → imagen rectificada (cenital) + transformación mesa→robot
-      └─► [B] Segmentación de fichas
-            · gris/HSV → Otsu o umbral adaptativo (fichas claras sobre fondo oscuro)
-            · morfología (open/close) → contornos
-            · filtro por área y relación de aspecto ≈ 2:1
-            · cv2.minAreaRect → centro, ángulo, tamaño
-            · enderezar cada ficha (warpAffine) a un recorte canónico 2:1
-            · dividir por la línea central → mitad 1 / mitad 2
+      └─► [B] Segmentación de fichas (implementado en `src/tiles.py`, ver §6c y `docs/tiles.md`)
+            · gris + CLAHE + Otsu (fichas claras sobre fondo oscuro)
+            · morfología: cierre (rellena la barra central y los puntos) + apertura (ruido) → contornos
+            · filtro por área, solidez y relación de aspecto; se descartan los ArUco y lo que cae fuera de la zona segura
+            · cv2.minAreaRect → centro, ángulo, tamaño; clasificación por proporción largo/corto:
+              ficha suelta (1.4–3.2), par pegado (3.2–4.5), cadena (> 4.5), dos del pool pegadas (proporción baja y área de ~2 fichas)
+            · cadena: se endereza como tira, se detectan las juntas entre fichas (mínimos del perfil de brillo) avanzando de izquierda a derecha; el nº de fichas se calcula en cada imagen
+            · enderezar cada ficha (warpAffine) a un recorte canónico 2:1 (80×40 px)
+            · dividir por la línea central real (columna oscura y uniforme en la franja 40–60 %) → mitad A / mitad B
       └─► [C] Conteo de puntos por mitad
             · dentro del recorte: umbral inverso (puntos negros sobre marfil)
             · SimpleBlobDetector o contornos + circularidad/área
@@ -184,8 +186,8 @@ px_to_table_mm(pt_px, H) -> (x_mm, y_mm)              # P1
 table_to_robot(pt_mm) -> (x, y, z)                    # P1 (calibración automática)
 
 # B
-detect_tiles(img) -> list[Tile]                       # P2
-# Tile: contour, center_px, angle, size, crop_canonical (2:1), halves=(crop_a, crop_b)
+detect_tiles(img, safe_zone=None) -> list[Tile]       # P2
+# Tile: contour, center_px, angle_deg, size_px=(corto, largo), crop (80x40, 2:1), halves=(crop_a, crop_b), reliable (False en la cadena)
 
 # C
 read_half(crop_half) -> int  # 0..6, con confianza     # P3
@@ -201,6 +203,28 @@ run(frame, N) -> Report (JSON del §3)                 # P4
 3. **Orientación de pinza** (P3): del ángulo de la ficha en el plano de la mesa se obtiene `gripper_yaw_deg` en [-90°, 90°]; `n_position` (arriba/abajo) indica si hace falta un giro de 180° adicional.
 4. **Comunicación con el UR: fuera de alcance por ahora.** Visión solo entrega el JSON del §3. Más adelante se publicará en un topic (ROS); al integrarlo, acordar unidades (mm vs m, grados vs radianes) y convención de ejes.
 5. **Captura segura**: el brazo puede tapar los ArUco y las fichas. El robot espera en una **pose "home"** fuera de la vista de la cámara, y solo se captura con el robot quieto. Si hay < 3 ArUco visibles, la consulta falla con un error claro (en lugar de dar coordenadas dudosas).
+
+### 6c. Estado de P2 – segmentación de fichas
+
+Detalle completo, con cómo probarlo, en [`docs/tiles.md`](docs/tiles.md). Código en `src/tiles.py`; depuración con `python scripts/debug_tiles.py` (recortes en `output/debug_crops/`).
+
+**Entrada.** `detect_tiles` trabaja sobre la imagen que devuelve `calibration.rectify(scene)[0]` (P1), no sobre la foto de la cámara: se corrige la lente (`config/camera-1920x1080.yaml`), se detectan los 3 ArUco, se aplica la homografía al plano de la cara superior de las fichas (`RECTIFY_HEIGHT_MM`, 9 mm) y se remapea a 1448×990 px (mesa de 680×465 mm a 2.13 px/mm). En esa imagen una ficha mide ~51×103 px y `x_mm = x_px / 2.13`. Ojo: `rectify()` devuelve una tupla `(imagen, H)`.
+
+**Qué entrega a P3 y P4.**
+- `Tile.crop` (80×40, largo en horizontal) y `Tile.halves = (A, B)`, cortadas por la línea divisoria.
+- A/B depende del sentido del recorte, no del orden de la ficha. En la cadena el recorte puede salir girado 180° (el ángulo del eje es ~177°); P3 no debe asumir que A es la izquierda.
+- `Tile.reliable`: `True` en el pool, `False` en la cadena (segmentación pendiente de validar). P4 debe tratarla con cautela.
+- `center_px`, `angle_deg` y `size_px` para localización y orientación de pinza (P3/P4).
+
+**Cadena.** Las juntas entre fichas y la línea del centro de cada ficha se parecen mucho en el perfil de brillo, por eso fallaron los métodos que partían la cadena en trozos iguales o buscaban todos los valles. La solución: estimar el largo de ficha de la propia imagen (autocorrelación del perfil; nominal 103 px), y buscar cada junta un largo de ficha después de la anterior, empezando por un extremo. Así se sigue la curvatura y la perspectiva, no se confunde la línea del centro con una junta, y el número de fichas sale del recorrido (no está fijo en 10).
+
+**Resultados** (sobre `assets/scene.png`): 20 fichas, 10 pool + 10 cadena. Línea divisoria al 49–51 % en la cadena y al 40–46 % en el pool (las mitades salen completas, pero la línea queda algo a la izquierda del centro). Prueba de recuento borrando fichas de la imagen real: de 1 a 10 fichas en la cadena (desde la derecha, desde la izquierda y dejando las del centro), escala ×0.85 a ×1.15 y giro de −12° a 20°: número correcto en 66 de 66 casos, con divisiones entre 46 y 54 %.
+
+**Pendiente / límites.**
+- Solo se probaron cadenas únicas, rectas o ligeramente curvas; una cadena con giro de 90° (dos tramos) no está cubierta.
+- Las pruebas borran fichas de una misma imagen; faltan fotos reales con menos fichas.
+- P1: `calibration.rectify()` sobre `assets/scene.png` avisa de un error de reproyección ArUco de 18.6 px (máximo 3.0). La segmentación no depende de ello para esta imagen, pero conviene revisar `ARUCO_TABLE_MM` y `ARUCO_SIZE_MM`.
+- Ajustar la división del pool hacia el 50 %.
 
 Estructura sugerida del repo:
 
@@ -255,7 +279,7 @@ Las **pruebas de concepto rápidas** (ej. MediaPipe, YOLO preentrenado) también
 |--------|-----------|
 | Brillos/sombras sobre las fichas rompen el umbral | Umbral adaptativo, canal V/L, ecualización local (CLAHE); fijar exposición de la cámara |
 | Confundir la barra central con un punto | Filtrar por circularidad/área; excluir banda central |
-| Fichas muy juntas en la fila se fusionan en un solo contorno | Transformada de distancia + watershed, o dividir por tamaño esperado (2:1) |
+| Fichas muy juntas en la fila se fusionan en un solo contorno | Implementado en P2 (§6c): se endereza la cadena y se siguen las juntas entre fichas de izquierda a derecha, con el largo de ficha estimado de la propia imagen. Se probó la transformada de distancia y la partición en trozos iguales: no resolvían el corte de mitades |
 | Ficha blanca (0) vs. ficha mal segmentada | Validar que el recorte tenga estructura de ficha antes de decir "0" |
 | Ambigüedad 180° (¿cuál mitad es izquierda?) | Definir convención en la imagen rectificada (izq→der, arriba→abajo) |
 | Izquierda/derecha invertida entre cámara y robot | Reportar `side` (cámara) y `robot_side`; probar con una ficha de referencia |
