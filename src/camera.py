@@ -15,12 +15,20 @@ def open_camera(index: int) -> cv2.VideoCapture | None:
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_RESOLUTION[0])
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_RESOLUTION[1])
     cap.set(cv2.CAP_PROP_FPS, config.CAMERA_FPS)
-    set_manual(cap, config.CAMERA_EXPOSURE, config.CAMERA_GAIN)
+    apply_exposure(cap, config.CAMERA_EXPOSURE, config.CAMERA_GAIN)
 
     if not cap.read()[0]:
         cap.release()
         return None
     return cap
+
+
+def apply_exposure(cap: cv2.VideoCapture, exposure: float | None, gain: float | None) -> None:
+    """None = automático (la cámara decide); si no, valores fijos."""
+    if exposure is None:
+        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)  # 0.75 = automática
+    else:
+        set_manual(cap, exposure, gain)
 
 
 def set_manual(cap: cv2.VideoCapture, exposure: float, gain: float) -> None:

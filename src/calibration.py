@@ -9,14 +9,29 @@ import warnings
 import cv2
 import numpy as np
 
-from src import config
+from src import config, intrinsics
 
 _detector = cv2.aruco.ArucoDetector(
     cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, config.ARUCO_DICT))
 )
 
-_K = np.float64(config.CAMERA_MATRIX)
-_DIST = np.float64(config.DIST_COEFFS)
+
+
+def _load_intrinsics() -> tuple[np.ndarray, np.ndarray, bool]:
+    """(K, D, hay yaml) de CAMERA_CALIBRATION_FILE. Si no existe: aviso y sin corregir distorsión."""
+    path = config.CAMERA_CALIBRATION_FILE
+    try:
+        size, K, dist = intrinsics.load(path)
+    except FileNotFoundError:
+        warnings.warn(f"{path} not found, lens distortion not corrected. Run: python -m scripts.calibrate_camera")
+        w, h = config.CAMERA_RESOLUTION
+        return np.float64([[w, 0, w / 2], [0, w, h / 2], [0, 0, 1]]), np.zeros(5), False
+    if size != config.CAMERA_RESOLUTION:
+        raise ValueError(f"{path} is for {size[0]}x{size[1]}, CAMERA_RESOLUTION is {config.CAMERA_RESOLUTION}")
+    return K, dist, True
+
+
+_K, _DIST, LENS_CALIBRATED = _load_intrinsics()
 # alpha=1: no recorta la imagen
 _K_UND, _ = cv2.getOptimalNewCameraMatrix(_K, _DIST, config.CAMERA_RESOLUTION, 1)
 _UNDISTORT_MAPS = cv2.initUndistortRectifyMap(
@@ -133,13 +148,26 @@ def rectify(
     Por defecto endereza la cara de arriba de las fichas: miden igual en toda la imagen.
     """
     H = compute_homography(frame, height_mm)
+    warped = cv2.remap(frame, *rectify_maps(H), cv2.INTER_LINEAR)
+    return warped, H
+
+
+def rectify_maps(H: np.ndarray, step: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    """Mapas de cv2.remap para la vista cenital: px de rectify() -> px de la imagen original.
+
+    step > 1: se calculan cada step px y se interpolan (mucho más rápido, casi igual: el mapeo es suave).
+    """
     k = config.WARP_PX_PER_MM
     w, h = config.TABLE_SIZE_MM
-    u, v = np.meshgrid(np.arange(round(w * k)), np.arange(round(h * k)))
+    out_w, out_h = round(w * k), round(h * k)
+    u, v = np.meshgrid(np.arange(0, out_w + step, step), np.arange(0, out_h + step, step))
     mm = np.c_[u.ravel(), v.ravel()] / k
     src = table_mm_to_px_many(mm, H).reshape(*u.shape, 2).astype(np.float32)
-    warped = cv2.remap(frame, src[..., 0], src[..., 1], cv2.INTER_LINEAR)
-    return warped, H
+    if step == 1:
+        return src[:out_h, :out_w, 0], src[:out_h, :out_w, 1]
+    # posición de cada px de salida en la malla gruesa
+    gu, gv = np.meshgrid(np.arange(out_w, dtype=np.float32) / step, np.arange(out_h, dtype=np.float32) / step)
+    return tuple(cv2.remap(src[..., i], gu, gv, cv2.INTER_LINEAR) for i in (0, 1))
 
 
 def zones_px() -> dict[str, tuple[int, int, int, int]]:
@@ -164,6 +192,12 @@ def table_mm_to_px_many(pts_mm: np.ndarray, H: np.ndarray) -> np.ndarray:
     """(N, 2) mm en el plano de H -> (N, 2) px de la imagen original."""
     pts = np.float64(pts_mm).reshape(-1, 1, 2)
     return distort_points(cv2.perspectiveTransform(pts, np.linalg.inv(H)))
+
+
+def table_mm_to_undistorted_px_many(pts_mm: np.ndarray, H: np.ndarray) -> np.ndarray:
+    """(N, 2) mm en el plano de H -> (N, 2) px de undistort()."""
+    pts = np.float64(pts_mm).reshape(-1, 1, 2)
+    return cv2.perspectiveTransform(pts, np.linalg.inv(H)).reshape(-1, 2)
 
 
 def px_to_table_mm(pt_px: tuple[float, float], H: np.ndarray) -> tuple[float, float]:
