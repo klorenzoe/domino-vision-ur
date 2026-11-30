@@ -23,31 +23,31 @@ ARUCO_TABLE_MM: dict[int, tuple[float, float]] = {
 MIN_ARUCO_VISIBLE = 2
 MAX_REPROJECTION_ERROR_PX = 3.0  # aviso si se supera
 
-CAMERA_NAME = (
-    "ELP"  # parte del nombre de la cámara del lab; si no está, se abre la primera
-)
+CAMERA_NAME = "HD USB Camera"  # nombre (o parte) de la cámara del lab; si no está, se abre la primera
 
 CAMERA_RESOLUTION = (1920, 1080)  # (width, height)
 CAMERA_FPS = 30
 
-# (exposición, ganancia)
+# (exposición, ganancia). None = automático: la imagen tal como la ajusta la cámara
 CAMERA_PRESETS = {
+    "auto": (None, None),  # exposición y ganancia automáticas, sin forzar nada
+    "bright": (-3, 48),    # más luz, puede saturar o bajar fps
     "sweep": (-4, 128),    # mejor del lab
     "low_gain": (-4, 48),  # menos ruido, más oscura
     "no_gain": (-4, 0),    # sin ruido de ganancia
     "safe": (-5, 128),     # lejos de saturar si hay más luz
     "fast": (-6, 128),     # menos estela al mover cosas, oscura
-    "bright": (-3, 64),    # más luz, puede saturar o bajar fps
 }
-CAMERA_PRESET = "low_gain"  # la que se usa por defecto
+CAMERA_PRESET = "bright"  # la que se usa por defecto
 CAMERA_EXPOSURE, CAMERA_GAIN = CAMERA_PRESETS[CAMERA_PRESET]
 
-CHESSBOARD_INNER = (9, 6)  # esquinas internas (columnas, filas)
-CHESSBOARD_SQUARE_MM = 20.0  # docs/print/chessboard-9x6-20mm-a4.pdf
+# Tablero del lab: 9x7 cuadros = 8x6 esquinas internas (lo que pide OpenCV). docs/print/
+CHESSBOARD_INNER = (8, 6)  # esquinas internas (columnas, filas)
+CHESSBOARD_SQUARE_MM = 25.0
 
-# TODO: rehacer con scripts/calibrate_camera.py
-CAMERA_MATRIX = ((1110.0, 0.0, 960.0), (0.0, 1110.0, 540.0), (0.0, 0.0, 1.0))
-DIST_COEFFS = (-0.2266, 0.0308, 0.0, 0.0, 0.0)  # (k1, k2, p1, p2, k3)
+# K y D del lente a CAMERA_RESOLUTION (formato ost.yaml). Lo escribe: python -m scripts.calibrate_camera
+CAMERA_CALIBRATION_FILE = f"config/camera-{CAMERA_RESOLUTION[0]}x{CAMERA_RESOLUTION[1]}.yaml"
+OST_CALIBRATION_FILE = "config/ost.yaml"  # la de ROS a 640x480: solo referencia
 
 TABLE_SIZE_MM = (680.0, 465.0)  # (width, height) de la imagen rectificada
 WARP_PX_PER_MM = 2.13

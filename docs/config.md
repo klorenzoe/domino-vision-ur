@@ -6,10 +6,10 @@ Qué es cada valor de `src/config.py` que se mide en el laboratorio y cómo se o
 
 | Constante | Cómo se obtiene | Estado |
 |---|---|---|
-| `CAMERA_NAME` | Parte del nombre de la cámara del lab, tal como sale en la lista del preview | Pendiente |
+| `CAMERA_NAME` | Parte del nombre de la cámara del lab, tal como sale en la lista del preview: `HD USB Camera` | Hecho |
 | `CAMERA_PRESET` | Preview, tecla `p`: la combinación con la que la ficha blanca-blanca no se quema | Pendiente |
-| `CAMERA_MATRIX` / `DIST_COEFFS` | Tablero de ajedrez: `python -m scripts.calibrate_camera` | Pendiente |
-| `CHESSBOARD_SQUARE_MM` | 20 mm, el del tablero de `docs/print/` | Hecho |
+| `CAMERA_CALIBRATION_FILE` | `python -m scripts.calibrate_camera` lo escribe (K y D en formato ost.yaml); `calibration.py` lo lee | Pendiente |
+| `CHESSBOARD_INNER` / `CHESSBOARD_SQUARE_MM` | Tablero del lab: 9x7 cuadros = (8, 6) esquinas internas, 25 mm por cuadro | Hecho |
 | `ARUCO_SIZE_MM` | Regla: lado del cuadrado negro de un ArUco | Hecho |
 | `ARUCO_ROBOT_MM` | Freedrive con la punta de los dedos en el centro de los ArUco 0, 1 y 2 (x, y del pendant con signo invertido) | Hecho |
 | `ARUCO_TABLE_MM` | Sale de `ARUCO_ROBOT_MM`: 0 en (40, 40), eje x de 0 a 1. Verificar distancias con cinta | Hecho |

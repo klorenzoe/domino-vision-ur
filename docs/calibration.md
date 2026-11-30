@@ -10,10 +10,10 @@ Dos calibraciones distintas:
 ## TL;DR
 
 ```bash
-# 1. preview: p = elegir luz · c = fotos del tablero (15-25) · a = foto de la escena
+# 1. preview: p = elegir luz · a = foto de la escena · z = zonas · u = original / sin distorsión · t = vista cenital
 python -m scripts.camera_preview
 
-# 2. lente: pegar en config.py lo que imprime
+# 2. lente: mover el tablero hasta llenar las barras (calibra solo) · s = guardar el yaml
 python -m scripts.calibrate_camera
 
 # 3. revisar: zonas y WARP_PX_PER_MM recomendado
@@ -25,7 +25,7 @@ python -m scripts.suggest_warp_scale captures/arucos/01.png
 
 1. **Fijar la cámara.** Que se vean los ArUco 0, 1 y 2. Ajustar zoom y foco en el lente y apretar los tornillos.
 2. **Luz.** En el preview, `p` hasta que la ficha blanca-blanca no se queme → `CAMERA_PRESET`.
-3. **Lente.** Imprimir [el tablero](print/chessboard-9x6-20mm-a4.pdf) al 100 %. En el preview, `c` con el tablero en distintas posiciones (bordes y esquinas). Luego `calibrate_camera` → `CAMERA_MATRIX` y `DIST_COEFFS`.
+3. **Lente.** Imprimir [el tablero](print/chessboard-8x6-25mm-a4.pdf) al 100 % (9x7 cuadros = 8x6 esquinas internas, cuadros de 25 mm) y pegarlo plano en algo rígido. `python -m scripts.calibrate_camera`, como el `camera_calibration` de ROS: mover el tablero por toda la imagen (bordes, cerca, lejos, inclinado) hasta llenar las barras X, Y, Size y Skew; ahí calibra solo y muestra la imagen sin distorsión, `s` guarda `config/camera-1920x1080.yaml`. Las muestras quedan en `captures/chessboard/<fecha>/` para recalibrar sin cámara pasando esa carpeta al script.
 4. **Escena.** En el preview, `a` con las fichas puestas.
 5. **Revisar.** `draw_zones`: las zonas caen donde van las fichas. `suggest_warp_scale` → `WARP_PX_PER_MM`.
 6. **Robot** (hecho). Freedrive a los ArUco → `ARUCO_ROBOT_MM` y `DOMINO_GRIP_Z_MM`.
@@ -40,5 +40,5 @@ python -m scripts.suggest_warp_scale captures/arucos/01.png
 
 En [`print/`](print/), siempre a tamaño real (100 %) y verificando con la regla de 100 mm de la hoja:
 
-- `chessboard-9x6-20mm-a4.pdf`: tablero para calibrar el lente.
+- `chessboard-8x6-25mm-a4.pdf`: tablero para calibrar el lente (9x7 cuadros = 8x6 esquinas internas, cuadros de 25 mm). A4 horizontal, al 100 % o "tamaño real"; verificar con regla que 4 cuadros midan 100 mm.
 - `aruco-markers-a4.pdf`: los 4 ArUco de 80 mm (`aruco-markers-a4.json`: posición de cada uno en la hoja).
