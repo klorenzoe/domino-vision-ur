@@ -62,6 +62,10 @@ RECTIFY_HEIGHT_MM = (
 # agarre en z del robot: mesa + grosor / 2
 DOMINO_GRIP_Z_MM = -169.6
 
+# Espacio entre la ficha del extremo del juego y la ficha nueva al colocarla (place_robot_mm).
+# PROVISIONAL: se ajusta probando con el robot (empezar en 5 mm y bajar mientras no choque).
+PLACE_GAP_MM = 5.0
+
 # (x_min, y_min, x_max, y_max) en mm de mesa. El robot alcanza ~530 mm desde la base
 GAME_ZONE_MM = (35.0, 195.0, 635.0, 340.0)
 POOL_ZONE_MM = (135.0, 30.0, 540.0, 190.0)
