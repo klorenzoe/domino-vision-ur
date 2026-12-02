@@ -14,6 +14,9 @@ import numpy as np
 
 from src import calibration, tiles
 
+_CROP_W = 80
+_CROP_H = 40
+
 
 class _SegmentationModel(Protocol):
     names: dict[int, str] | list[str]
@@ -59,6 +62,73 @@ def _isolate_instance(frame: np.ndarray, mask: np.ndarray) -> np.ndarray:
     isolated[:] = fill_color
     isolated[inside] = frame[inside]
     return isolated
+
+
+def _tile_from_contour(
+    img: np.ndarray,
+    contour: np.ndarray,
+    reliable: bool = True,
+) -> tiles.Tile:
+    """Construye la salida Tile sin depender de funciones internas de P2."""
+    if contour.size == 0:
+        raise ValueError("El contorno de la ficha no puede estar vacío")
+
+    rect = cv2.minAreaRect(contour)
+    center = (float(rect[0][0]), float(rect[0][1]))
+    box = cv2.boxPoints(rect)
+    edge1 = float(np.linalg.norm(box[1] - box[0]))
+    edge2 = float(np.linalg.norm(box[2] - box[1]))
+    if edge1 >= edge2:
+        long_side, short_side = edge1, edge2
+        dx, dy = box[1][0] - box[0][0], box[1][1] - box[0][1]
+    else:
+        long_side, short_side = edge2, edge1
+        dx, dy = box[2][0] - box[1][0], box[2][1] - box[1][1]
+
+    if short_side <= 0 or long_side <= 0:
+        raise ValueError("El contorno no define una ficha con tamaño válido")
+    angle = float(np.degrees(np.arctan2(dy, dx))) % 180.0
+    size = (short_side, long_side)
+
+    cx, cy = center
+    M = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)
+    sx = _CROP_W / max(long_side, 1)
+    sy = _CROP_H / max(short_side, 1)
+    M[0, 2] += -(cx - long_side / 2.0)
+    M[1, 2] += -(cy - short_side / 2.0)
+    M[0, :] *= sx
+    M[1, :] *= sy
+    crop = cv2.warpAffine(
+        img,
+        M,
+        (_CROP_W, _CROP_H),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+    _, width = crop.shape[:2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    search_lo = int(width * 0.40)
+    search_hi = int(width * 0.60) + 1
+    divider = width // 2
+    best_score = float("inf")
+    for column in range(search_lo, min(search_hi, width)):
+        values = gray[:, column].astype(np.float64)
+        score = float(np.mean(values)) + 0.5 * float(np.std(values))
+        if score < best_score:
+            best_score = score
+            divider = column
+    halves = (crop[:, :divider].copy(), crop[:, divider:].copy())
+
+    return tiles.Tile(
+        contour=contour,
+        center_px=center,
+        angle_deg=angle,
+        size_px=size,
+        crop=crop,
+        halves=halves,
+        reliable=reliable,
+    )
 
 
 class YoloTileDetector:
@@ -206,7 +276,7 @@ class YoloTileDetector:
 
             isolated_frame = _isolate_instance(rectified_frame, rectified_mask)
             detected.append(
-                tiles.tile_from_contour(
+                _tile_from_contour(
                     isolated_frame,
                     contour,
                     reliable=True,

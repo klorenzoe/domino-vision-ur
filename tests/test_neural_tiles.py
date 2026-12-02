@@ -69,7 +69,7 @@ class NeuralTileDetectorTests(unittest.TestCase):
         )
         detector = neural_tiles.YoloTileDetector("unused.pt", model=FakeModel(result))
         captured_frames = []
-        original_tile_from_contour = neural_tiles.tiles.tile_from_contour
+        original_tile_from_contour = neural_tiles._tile_from_contour
 
         def capture_isolated_frame(image, contour, reliable=True):
             captured_frames.append(image.copy())
@@ -82,8 +82,8 @@ class NeuralTileDetectorTests(unittest.TestCase):
                 side_effect=lambda _: identity_maps(frame.shape[:2]),
             ),
             patch.object(
-                neural_tiles.tiles,
-                "tile_from_contour",
+                neural_tiles,
+                "_tile_from_contour",
                 side_effect=capture_isolated_frame,
             ),
         ):

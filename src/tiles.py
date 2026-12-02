@@ -238,32 +238,6 @@ def _split_halves(crop: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return crop[:, :best_col].copy(), crop[:, best_col:].copy()
 
 
-def tile_from_contour(
-    img: np.ndarray,
-    contour: np.ndarray,
-    reliable: bool = True,
-) -> Tile:
-    """Construye una ficha desde un contorno ya segmentado."""
-    if contour.size == 0:
-        raise ValueError("El contorno de la ficha no puede estar vacío")
-
-    center, size, angle = _normalize_rect(cv2.minAreaRect(contour))
-    short_side, long_side = size
-    if short_side <= 0 or long_side <= 0:
-        raise ValueError("El contorno no define una ficha con tamaño válido")
-
-    crop = _extract_crop(img, center, size, angle)
-    return Tile(
-        contour=contour,
-        center_px=center,
-        angle_deg=angle,
-        size_px=size,
-        crop=crop,
-        halves=_split_halves(crop),
-        reliable=reliable,
-    )
-
-
 # ---------------------------------------------------------------------------
 # Separación de fichas fusionadas
 # ---------------------------------------------------------------------------
