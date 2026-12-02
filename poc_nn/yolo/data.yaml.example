@@ -1,0 +1,9 @@
+# Ejemplo de referencia: reemplaza `path` por la ruta absoluta al dataset.
+# El generador preparar_dataset_seg.py crea data.yaml con la ruta correcta.
+path: C:/RUTA/AL/REPOSITORIO/poc_nn/yolo/data/domino
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: domino

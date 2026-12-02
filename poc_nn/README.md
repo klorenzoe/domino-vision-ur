@@ -1,0 +1,117 @@
+# PoC de visión neuronal para dominó
+
+Prueba de concepto para segmentar fichas individuales con YOLO-seg. SAM ayuda a
+proponer polígonos, que deben revisarse antes del entrenamiento. YOLO detecta las
+fichas, pero no lee sus puntos ni decide la acción del robot UR; el pipeline
+clásico sigue siendo la referencia hasta validar la PoC.
+
+La [guía del equipo](GUIA_ENTRENAMIENTO.md) contiene el procedimiento completo,
+comandos, criterios de etiquetado y pasos de evaluación.
+
+## Estructura
+
+```text
+poc_nn/
+  README.md
+  GUIA_ENTRENAMIENTO.md
+  requirements.txt
+  sam/                         # origen de imágenes, anotación asistida y pesos SAM
+    etiquetar_sam_seg.py
+    images/                    # imágenes originales
+    annotations/               # polígonos revisados y clases.txt
+    weights/sam2.1_t.pt
+  yolo/                        # todo lo específico de YOLO
+    preparar_dataset_seg.py
+    train_yolo_seg.py
+    predict_yolo_seg.py
+    data.yaml.example
+    weights/yolo11n-seg.pt
+    data/domino/               # dataset generado (images/, labels/, data.yaml)
+    predictions/               # vistas previas
+    runs/
+      archive/                 # corrida anterior, conservada como referencia
+      segment/                 # resultados de nuevas corridas
+```
+
+## Inicio rápido
+
+Desde la raíz del repositorio, instala dependencias:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r poc_nn\requirements.txt
+```
+
+Anota imágenes con SAM:
+
+```powershell
+.\.venv\Scripts\python.exe poc_nn\sam\etiquetar_sam_seg.py `
+  poc_nn\sam\images `
+  --out poc_nn\sam\annotations `
+  --modelo poc_nn\sam\weights\sam2.1_t.pt
+```
+
+Valida las etiquetas y la división antes de generar el dataset:
+
+```powershell
+.\.venv\Scripts\python.exe poc_nn\yolo\preparar_dataset_seg.py `
+  poc_nn\sam\images poc_nn\sam\annotations `
+  --val scene5 --test scene6 `
+  --out poc_nn\yolo\data\domino `
+  --check-only
+```
+
+Si la comprobación es correcta, añade `--overwrite` para crear/reconstruir la
+carpeta de dataset. **Esta opción reemplaza todo el contenido de `yolo\data\domino`.**
+
+Entrena y prueba una imagen:
+
+```powershell
+.\.venv\Scripts\python.exe poc_nn\yolo\train_yolo_seg.py `
+  --data poc_nn\yolo\data\domino\data.yaml `
+  --epochs 100 --imgsz 960
+
+.\.venv\Scripts\python.exe poc_nn\yolo\predict_yolo_seg.py `
+  --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt `
+  --source poc_nn\sam\images\scene5.png `
+  --output poc_nn\yolo\predictions\scene_yolo.png `
+  --conf 0.25
+```
+
+## Estado y límites
+
+El dataset de ejemplo se reconstruyó desde las anotaciones fuente y ahora tiene
+5 imágenes de entrenamiento, 1 de validación y 1 de prueba, con pares coincidentes.
+Sirve para comprobar el flujo, pero no es suficiente para evaluar generalización.
+El `data.yaml` generado incluye la ruta local de este equipo; cada compañero debe
+generar su propio archivo con el script de preparación. Antes de integrar YOLO con
+el robot, recopila más sesiones, revisa los falsos positivos y compara con el
+pipeline clásico sobre un conjunto de prueba independiente.
+
+## Comparar el backend YOLO sin reemplazar el clásico
+
+El CLI sigue usando P2 clásico por defecto. Para comparar YOLO-seg en una imagen,
+instala primero las dependencias opcionales indicadas arriba y especifica
+`--vision nn` junto con un checkpoint entrenado con la única clase `domino`:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.main `
+  --image poc_nn\yolo\data\domino\images\val\scene5.png `
+  --number 4 `
+  --vision classic
+
+.\.venv\Scripts\python.exe -m src.main `
+  --image poc_nn\yolo\data\domino\images\val\scene5.png `
+  --number 4 `
+  --vision nn `
+  --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt `
+  --conf 0.25 `
+  --imgsz 960
+```
+
+La primera orden conserva el segmentador clásico; la segunda activa el adaptador
+neuronal de [src/neural_tiles.py](../src/neural_tiles.py). El adaptador transforma
+las máscaras a la vista rectificada y las entrega con la interfaz `Tile` existente.
+No se modifica el modelo clásico ni se instala Ultralytics como dependencia
+obligatoria del proyecto: el peso se carga solo al elegir YOLO. El resultado actual
+es experimental y no debe usarse para mover el robot sin evaluación independiente
+y calibración válida.
