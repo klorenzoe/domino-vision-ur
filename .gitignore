@@ -14,7 +14,7 @@ venv/
 # *.mp4
 # *.mov
 # *.avi
-# output/
+output/
 # /poc_nn/yolo/runs/
 # /poc_nn/yolo/data/domino/labels/*.cache
 # /poc_nn/yolo/data/domino/data.yaml
