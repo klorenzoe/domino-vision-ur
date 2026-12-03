@@ -69,3 +69,6 @@ PLACE_GAP_MM = 5.0
 # (x_min, y_min, x_max, y_max) en mm de mesa. El robot alcanza ~530 mm desde la base
 GAME_ZONE_MM = (35.0, 195.0, 635.0, 340.0)
 POOL_ZONE_MM = (135.0, 30.0, 540.0, 190.0)
+
+# Extremo de juego a priorizar si N aparece en ambos: "left", "right" o "most_space".
+GAME_SIDE_SELECTION = "most_space"
