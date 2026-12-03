@@ -1,8 +1,9 @@
 """Calibración del lente como camera_calibration de ROS: captura sola, calibra y guarda el yaml.
 
 Mover el tablero (CHESSBOARD_INNER, CHESSBOARD_SQUARE_MM) por toda la imagen: bordes y esquinas,
-cerca, lejos e inclinado, parando un momento en cada pose. Solo se guardan las muestras distintas
-de las anteriores; las barras X, Y, Size y Skew miden cuánto se ha cubierto.
+cerca, lejos e inclinado, parando un momento en cada pose. Solo se guardan las muestras quietas,
+nítidas y distintas de las anteriores; las barras X, Y, Size y Skew miden cuánto se ha cubierto.
+Al calibrar se descartan las fotos con error muy por encima del resto (movidas, mal detectadas).
 Barras llenas -> calibra solo y muestra la imagen sin distorsión -> s guarda CAMERA_CALIBRATION_FILE.
 Las muestras quedan en captures/chessboard/<fecha>/ para repetir sin cámara.
 
@@ -38,7 +39,11 @@ PARAM_RANGES = np.float64([0.7, 0.7, 0.4, 0.5])  # rango a cubrir para llenar ca
 ENOUGH_SAMPLES = 40  # con estas también vale aunque las barras no estén llenas
 MIN_SAMPLES = 10  # mínimo de imágenes válidas al calibrar desde una carpeta
 MAX_GOOD_RMS_PX = 1.0  # más: tablero doblado o fotos movidas, no guardar
-MAX_SPEED_PX = 5.0  # movimiento medio de las esquinas entre frames; más = foto movida
+MAX_SPEED_PX = 1.5  # movimiento medio de las esquinas entre detecciones; más = foto movida
+STILL_DETECTIONS = 3  # detecciones quietas seguidas antes de guardar la muestra
+MAX_EDGE_WIDTH_PX = 8.0  # ancho medio de los bordes del tablero (estimateChessboardSharpness); más = borrosa
+OUTLIER_FACTOR = 2.0  # una foto con error > OUTLIER_FACTOR * RMS se descarta y se recalibra
+MIN_OUTLIER_ERROR_PX = 0.5  # por debajo de esto no se descarta nada, aunque supere el factor
 
 DETECT_WIDTH = 640  # el tablero se busca en una copia reducida (rápido) y se afina a tamaño real
 SAVE_KEY = "s"
@@ -114,9 +119,25 @@ class Samples:
         return len(self.params) >= ENOUGH_SAMPLES or bool(self.progress().min() >= 1)
 
 
-def calibrate(corners: list[np.ndarray]) -> tuple[float, np.ndarray, np.ndarray]:
-    rms, K, D, _, _ = cv2.calibrateCamera([BOARD] * len(corners), corners, SIZE, None, None)
-    return rms, K, D.ravel()
+def edge_width(gray: np.ndarray, corners: np.ndarray) -> float:
+    """Ancho medio en px de los bordes blanco/negro del tablero: ~2-5 nítida, más = movida o desenfocada."""
+    return cv2.estimateChessboardSharpness(gray, (COLS, ROWS), corners)[0][0]
+
+
+def calibrate(corners: list[np.ndarray]) -> tuple[float, np.ndarray, np.ndarray, list[int]]:
+    """(rms, K, D, índices de las fotos usadas). Quita de una en una la peor foto mientras su error
+    supere OUTLIER_FACTOR * rms (al quitar una, cambian los errores de las demás)."""
+    kept = list(range(len(corners)))
+    while True:
+        rms, K, D, _, _, _, _, per_view = cv2.calibrateCameraExtended(
+            [BOARD] * len(kept), [corners[i] for i in kept], SIZE, None, None
+        )
+        per_view = per_view.ravel()
+        worst = int(per_view.argmax())
+        if len(kept) <= MIN_SAMPLES or per_view[worst] <= max(OUTLIER_FACTOR * rms, MIN_OUTLIER_ERROR_PX):
+            return rms, K, D.ravel(), kept
+        print(f"  discarded #{kept[worst] + 1}: error {per_view[worst]:.2f} px (RMS {rms:.2f})")
+        kept.pop(worst)
 
 
 def report(rms: float, n: int, K: np.ndarray, D: np.ndarray) -> None:
@@ -185,7 +206,7 @@ class Detector(threading.Thread):
         self.join()
 
     def run(self) -> None:
-        prev = None
+        prev, still_count = None, 0
         while self.running:
             with self.lock:
                 frame, self.pending = self.pending, None
@@ -193,20 +214,30 @@ class Detector(threading.Thread):
                 time.sleep(0.005)
                 continue
 
-            corners = find_corners(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
-            # quieto: las esquinas casi no se movieron desde la detección anterior
-            still = (
-                corners is not None
-                and prev is not None
-                and np.linalg.norm((corners - prev).reshape(-1, 2), axis=1).mean() < MAX_SPEED_PX
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            corners = find_corners(gray)
+            # quieto: las esquinas casi no se movieron en las últimas STILL_DETECTIONS detecciones
+            moved = (
+                corners is None
+                or prev is None
+                or np.linalg.norm((corners - prev).reshape(-1, 2), axis=1).mean() >= MAX_SPEED_PX
             )
+            still_count = 0 if moved else still_count + 1
             prev = corners
-            if still and self.samples.add_if_new(corners):
+            still = still_count >= STILL_DETECTIONS
+            # quieto no basta: con poca luz la exposición es larga y la foto sale movida igual
+            sharp = still and edge_width(gray, corners) <= MAX_EDGE_WIDTH_PX
+            if sharp and self.samples.add_if_new(corners):
                 save_capture(frame, self.session)
 
             with self.lock:
                 self.corners = corners
-                self.status = "not found" if corners is None else "ok" if still else "moving"
+                self.status = (
+                    "not found" if corners is None
+                    else "ok" if sharp
+                    else "blurry: more light or hold still" if still
+                    else "moving"
+                )
 
 
 def live() -> None:
@@ -256,8 +287,8 @@ def live() -> None:
         if result is None and samples.good_enough():
             detector.stop()
             print("Calibrating...")
-            rms, K, D = calibrate(samples.corners)
-            report(rms, len(samples.corners), K, D)
+            rms, K, D, kept = calibrate(samples.corners)
+            report(rms, len(kept), K, D)
             K_und, _ = cv2.getOptimalNewCameraMatrix(K, D, SIZE, 1)
             maps = cv2.initUndistortRectifyMap(K, D, None, K_und, SIZE, cv2.CV_16SC2)
             result = (rms, K, D, maps)
@@ -276,7 +307,7 @@ def from_folder(folder: Path) -> None:
     if not paths:
         sys.exit(f"No captures in {folder}")
 
-    corners = []
+    corners, names = [], []
     for path in paths:
         gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         if (gray.shape[1], gray.shape[0]) != SIZE:
@@ -286,11 +317,15 @@ def from_folder(folder: Path) -> None:
         print(f"{path.name}: {'ok' if found is not None else 'board not found'}")
         if found is not None:
             corners.append(found)
+            names.append(path.name)
 
     if len(corners) < MIN_SAMPLES:
         sys.exit(f"Only {len(corners)} valid images, at least {MIN_SAMPLES} needed")
-    rms, K, D = calibrate(corners)
-    report(rms, len(corners), K, D)
+    rms, K, D, kept = calibrate(corners)
+    discarded = sorted(set(range(len(corners))) - set(kept))
+    if discarded:
+        print(f"Discarded {len(discarded)}: {', '.join(names[i] for i in discarded)}")
+    report(rms, len(kept), K, D)
     save(K, D)
 
 
