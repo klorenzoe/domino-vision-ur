@@ -1,0 +1,6 @@
+path: C:\Users\MAURO\Desktop\GIT\domino-vision-ur\poc_nn\yolo\data\domino
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: domino
