@@ -11,12 +11,15 @@ Uso:
     python -m scripts.domino_node                         # rosbridge en esta máquina
     python -m scripts.domino_node --host 192.168.1.50     # laptop de robótica
     python -m scripts.domino_node --cam 1                 # otra cámara
+    python -m scripts.domino_node --save-trial            # guarda foto + reporte en output/trials/
 """
 import argparse
 import json
 import threading
 import time
 import warnings
+from datetime import datetime
+from pathlib import Path
 
 import src  # noqa: F401  # antes que cv2 (ver src/__init__.py)
 import cv2
@@ -27,6 +30,7 @@ from src.logic import run
 
 ROSBRIDGE_PORT = 9090
 STALE_FRAMES = 5  # frames del buffer que se descartan antes de la foto
+TRIALS_DIR = Path("output/trials")  # carpeta de --save-trial (ignorada por git)
 
 
 def indice_camara_mesa() -> int:
@@ -55,6 +59,15 @@ def foto_fresca(cap: cv2.VideoCapture):
     return frame if ok else None
 
 
+def guardar_trial(frame, n: int, resp: dict) -> Path:
+    """Guarda la foto usada y su reporte con el mismo nombre: <fecha>_n<N>.jpg / .json."""
+    TRIALS_DIR.mkdir(parents=True, exist_ok=True)
+    base = TRIALS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_n{n}"
+    cv2.imwrite(str(base.with_suffix(".jpg")), frame)
+    base.with_suffix(".json").write_text(json.dumps(resp, indent=2, ensure_ascii=False))
+    return base.with_suffix(".jpg")
+
+
 def reporte_de_error(n: int, texto: str) -> dict:
     """Reporte vacío con el formato del contrato y el error en message."""
     return {
@@ -71,6 +84,8 @@ def main() -> None:
     parser.add_argument("--host", default="localhost", help="IP de la máquina con rosbridge")
     parser.add_argument("--cam", type=int, default=None,
                         help="índice de la cámara de la mesa (por defecto se busca por nombre)")
+    parser.add_argument("--save-trial", action="store_true",
+                        help=f"guarda cada foto usada y su reporte en {TRIALS_DIR}/")
     args = parser.parse_args()
 
     cam = args.cam if args.cam is not None else indice_camara_mesa()
@@ -115,9 +130,15 @@ def main() -> None:
                     resp = run(frame, n)
                 except Exception as e:
                     aviso("ERROR", f"Excepción en run(): {e!r}")
-                    return publicar_reporte(reporte_de_error(n, f"Excepción en run(): {e!r}"))
+                    resp = reporte_de_error(n, f"Excepción en run(): {e!r}")
+                    if args.save_trial:
+                        print(f"Trial guardado: {guardar_trial(frame, n, resp)}")
+                    return publicar_reporte(resp)
 
             publicar_reporte(resp)
+
+            if args.save_trial:
+                print(f"Trial guardado: {guardar_trial(frame, n, resp)}")
 
             for texto in sorted({str(w.message) for w in advertencias}):
                 aviso("WARN", texto)
