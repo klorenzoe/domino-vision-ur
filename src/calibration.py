@@ -74,7 +74,10 @@ def distort_points(pts_px: np.ndarray) -> np.ndarray:
     return out.reshape(-1, 2)
 
 
-def detect_markers(frame: np.ndarray) -> dict[int, np.ndarray]:
+def detect_markers(
+    frame: np.ndarray,
+    marker_ids: tuple[int, ...] | None = None,
+) -> dict[int, np.ndarray]:
     """{id: esquinas (4, 2) en px sin distorsión}."""
 
     corners, ids, _ = _detector.detectMarkers(undistort(frame))
@@ -82,10 +85,11 @@ def detect_markers(frame: np.ndarray) -> dict[int, np.ndarray]:
     if ids is None:
         return {}
 
+    allowed_ids = set(config.ARUCO_TABLE_MM) if marker_ids is None else set(marker_ids)
     return {
         int(i): c.reshape(4, 2).astype(np.float64)
         for i, c in zip(ids.flatten(), corners)
-        if int(i) in config.ARUCO_TABLE_MM
+        if int(i) in allowed_ids
     }
 
 

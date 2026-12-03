@@ -22,6 +22,7 @@ import src  # noqa: F401  # antes que cv2 (ver src/__init__.py)
 import cv2
 import roslibpy
 
+from src import calibration
 from src.camera import open_camera
 from src.logic import run
 
@@ -55,10 +56,37 @@ def foto_fresca(cap: cv2.VideoCapture):
     return frame if ok else None
 
 
+<<<<<<< Updated upstream
+=======
+def centros_arucos(frame) -> list[dict]:
+    """Centros de los ArUco detectados en píxeles de la captura original."""
+    markers = calibration.detect_markers(frame, marker_ids=(0, 1, 2, 3))
+    centers = []
+    for marker_id, corners in sorted(markers.items()):
+        center_undistorted = corners.mean(axis=0)
+        center_px = calibration.distort_points(center_undistorted.reshape(1, 2))[0]
+        centers.append({
+            "id": int(marker_id),
+            "center_px": [float(center_px[0]), float(center_px[1])],
+        })
+    return centers
+
+
+def guardar_trial(frame, n: int, resp: dict) -> Path:
+    """Guarda la foto usada y su reporte con el mismo nombre: <fecha>_n<N>.jpg / .json."""
+    TRIALS_DIR.mkdir(parents=True, exist_ok=True)
+    base = TRIALS_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_n{n}"
+    cv2.imwrite(str(base.with_suffix(".jpg")), frame)
+    base.with_suffix(".json").write_text(json.dumps(resp, indent=2, ensure_ascii=False))
+    return base.with_suffix(".jpg")
+
+
+>>>>>>> Stashed changes
 def reporte_de_error(n: int, texto: str) -> dict:
     """Reporte vacío con el formato del contrato y el error en message."""
     return {
         "number": n,
+        "arucos": [],
         "game": {"found": None, "side": None, "robot_side": None, "values": None, "location": None},
         "pool": {"found": None, "n_position": None, "gripper_yaw_deg": None, "values": None,
                  "location": None},
@@ -113,9 +141,18 @@ def main() -> None:
                 warnings.simplefilter("always")
                 try:
                     resp = run(frame, n)
+                    resp["arucos"] = centros_arucos(frame)
                 except Exception as e:
+<<<<<<< Updated upstream
                     aviso("ERROR", f"Excepción en run(): {e!r}")
                     return publicar_reporte(reporte_de_error(n, f"Excepción en run(): {e!r}"))
+=======
+                    aviso("ERROR", f"Excepción al procesar la captura: {e!r}")
+                    resp = reporte_de_error(n, f"Excepción al procesar la captura: {e!r}")
+                    if args.save_trial:
+                        print(f"Trial guardado: {guardar_trial(frame, n, resp)}")
+                    return publicar_reporte(resp)
+>>>>>>> Stashed changes
 
             publicar_reporte(resp)
 

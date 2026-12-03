@@ -1,0 +1,39 @@
+{
+  "number": 3,
+  "game": {
+    "found": true,
+    "side": "left",
+    "robot_side": "right",
+    "values": [
+      3,
+      3
+    ],
+    "location": {
+      "center_px": [
+        654.8684206027267,
+        524.109880571759
+      ],
+      "center_table_mm": [
+        188.96713615023475,
+        268.77934272300473
+      ],
+      "center_robot_mm": [
+        -72.13158875660406,
+        374.46069707142715,
+        -169.6
+      ],
+      "angle_deg": 179.77839949405137
+    }
+  },
+  "pool": {
+    "found": false,
+    "n_position": null,
+    "gripper_yaw_deg": null,
+    "values": null,
+    "location": null
+  },
+  "message": {
+    "text": "No tile with number 3 found in the pool",
+    "origin": "pool"
+  }
+}
