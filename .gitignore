@@ -10,11 +10,11 @@ venv/
 .vscode/
 .idea/
 
-# Pesados: videos y salidas generadas
-*.mp4
-*.mov
-*.avi
-output/
-/poc_nn/yolo/runs/
-/poc_nn/yolo/data/domino/labels/*.cache
-/poc_nn/yolo/data/domino/data.yaml
+# # Pesados: videos y salidas generadas
+# *.mp4
+# *.mov
+# *.avi
+# output/
+# /poc_nn/yolo/runs/
+# /poc_nn/yolo/data/domino/labels/*.cache
+# /poc_nn/yolo/data/domino/data.yaml
