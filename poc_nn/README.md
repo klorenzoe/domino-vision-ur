@@ -50,6 +50,29 @@ Anota imágenes con SAM:
   --modelo poc_nn\sam\weights\sam2.1_t.pt
 ```
 
+También puedes etiquetar vídeos o mezclar imágenes y vídeos. Los fotogramas
+extraídos se guardan en una subcarpeta `frames` y se añaden al etiquetador:
+
+```powershell
+# Un vídeo
+.\.venv\Scripts\python.exe poc_nn\sam\etiquetar_sam_seg.py `
+  poc_nn\sam\videos\sesion01.mp4 `
+  --out poc_nn\sam\annotations `
+  --modelo poc_nn\sam\weights\sam2.1_t.pt `
+  --cada 30 `
+  --frame-out poc_nn\sam\frames
+
+# Carpeta con imágenes y vídeos
+.\.venv\Scripts\python.exe poc_nn\sam\etiquetar_sam_seg.py `
+  poc_nn\capturas `
+  --out poc_nn\sam\annotations `
+  --modelo poc_nn\sam\weights\sam2.1_t.pt `
+  --cada 30
+```
+
+`--cada 30` significa aproximadamente 1 fotograma por segundo en un vídeo de
+30 fps. Usa `--max-fotogramas` para limitar la cantidad por vídeo.
+
 Valida las etiquetas y la división antes de generar el dataset:
 
 ```powershell

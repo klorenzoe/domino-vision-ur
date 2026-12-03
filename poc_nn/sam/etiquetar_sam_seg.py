@@ -10,6 +10,55 @@ from ultralytics import SAM
 
 COLORES = [(170, 95, 0), (60, 170, 60), (40, 130, 230), (180, 60, 180), (30, 200, 220)]
 EXTS = (".jpg", ".jpeg", ".png")
+VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv", ".m4v")
+
+
+def es_video(ruta):
+    return ruta.lower().endswith(VIDEO_EXTS)
+
+
+def extraer_videos(videos, frame_out, cada, max_frames):
+    """Extrae fotogramas espaciados de una lista de vídeos."""
+    os.makedirs(frame_out, exist_ok=True)
+    fotos_extraidas = []
+
+    for video in videos:
+        video = os.path.abspath(video)
+        if not os.path.isfile(video):
+            print(f"Vídeo no encontrado: {video}")
+            continue
+
+        stem = os.path.splitext(os.path.basename(video))[0]
+        carpeta = os.path.join(frame_out, stem)
+        os.makedirs(carpeta, exist_ok=True)
+
+        cap = cv2.VideoCapture(video)
+        if not cap.isOpened():
+            print(f"No se pudo abrir el vídeo: {video}")
+            continue
+
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        indice, guardados = 0, 0
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if indice % cada == 0:
+                ruta = os.path.join(carpeta, f"{stem}_frame{indice:06d}.png")
+                if not os.path.exists(ruta):
+                    cv2.imwrite(ruta, frame)
+                fotos_extraidas.append(ruta)
+                guardados += 1
+                if max_frames and guardados >= max_frames:
+                    break
+            indice += 1
+        cap.release()
+
+        print(f"Vídeo {stem}: {guardados} fotogramas nuevos/guardados "
+              f"(cada {cada} frames, {fps:.1f} fps, {total} frames)")
+
+    return sorted(set(fotos_extraidas))
 
 
 def leer_etiquetas_seg(ruta, w, h):
@@ -195,17 +244,59 @@ class EtiquetadorSeg:
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("fotos", nargs="?", default="fotos")
+    p.add_argument("entrada", nargs="?", default="fotos",
+                   help="Carpeta de imágenes, carpeta mixta, archivo de imagen o archivo de vídeo")
     p.add_argument("--out", default="etiquetas")
     p.add_argument("--clases", nargs="+", default=["domino"])
     p.add_argument("--modelo", default="sam2.1_t.pt", help="sam2.1_t.pt es rápido en CPU")
     p.add_argument("--ancho", type=int, default=1280)
     p.add_argument("--alto", type=int, default=760)
+    p.add_argument("--video", nargs="+", default=[],
+                   help="Uno o varios archivos de vídeo adicionales")
+    p.add_argument("--frame-out", default=None,
+                   help="Carpeta para guardar fotogramas extraídos (por defecto: frames junto a la entrada)")
+    p.add_argument("--cada", type=int, default=30,
+                   help="Extraer 1 fotograma cada N frames del vídeo")
+    p.add_argument("--max-fotogramas", type=int, default=0,
+                   help="Máximo de fotogramas a extraer por vídeo; 0 = sin límite")
     args = p.parse_args()
 
-    fotos = sorted(f for f in glob.glob(os.path.join(args.fotos, "*")) if f.lower().endswith(EXTS))
+    entrada = os.path.abspath(args.entrada)
+    fotos = []
+    videos = list(args.video)
+
+    if os.path.isfile(entrada):
+        if entrada.lower().endswith(EXTS):
+            fotos.append(entrada)
+        elif es_video(entrada):
+            videos.append(entrada)
+    elif os.path.isdir(entrada):
+        fotos.extend(
+            f for f in glob.glob(os.path.join(entrada, "*"))
+            if f.lower().endswith(EXTS)
+        )
+        videos.extend(
+            f for f in glob.glob(os.path.join(entrada, "*"))
+            if es_video(f)
+        )
+
+    if args.frame_out:
+        frame_out = os.path.abspath(args.frame_out)
+    elif os.path.isdir(entrada):
+        frame_out = os.path.join(entrada, "frames")
+    else:
+        frame_out = os.path.join(os.path.dirname(entrada), "frames")
+
+    if args.cada < 1:
+        p.error("--cada debe ser mayor que cero")
+
+    if videos:
+        extraidas = extraer_videos(videos, frame_out, args.cada, args.max_fotogramas)
+        fotos.extend(extraidas)
+
+    fotos = sorted(set(f for f in fotos if os.path.isfile(f)))
     if not fotos:
-        sys.exit(f"No hay fotos en {args.fotos}")
+        sys.exit(f"No hay imágenes ni vídeos utilizables en {args.entrada}")
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "clases.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(args.clases) + "\n")

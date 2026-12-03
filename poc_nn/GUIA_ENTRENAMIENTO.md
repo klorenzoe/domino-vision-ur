@@ -87,6 +87,22 @@ Desde la raíz del repositorio:
   --modelo poc_nn\sam\weights\sam2.1_t.pt
 ```
 
+El mismo programa admite un vídeo o una carpeta que contenga imágenes y
+vídeos. Por ejemplo:
+
+```powershell
+.\.venv\Scripts\python.exe poc_nn\sam\etiquetar_sam_seg.py `
+  poc_nn\sam\videos\sesion01.mp4 `
+  --out poc_nn\sam\annotations `
+  --modelo poc_nn\sam\weights\sam2.1_t.pt `
+  --cada 30 `
+  --frame-out poc_nn\sam\frames
+```
+
+Los fotogramas extraídos se convierten en PNG dentro de
+`poc_nn\sam\frames\<nombre-del-video>\`. `--cada 30` toma un fotograma cada 30
+frames; `--max-fotogramas 100` limita cuántos se extraen por vídeo.
+
 El programa abre una ventana y recorre las imágenes. Si una imagen ya tiene una
 etiqueta en la carpeta de salida, la carga: aceptar nuevas máscaras las agrega a
 las existentes. Comprueben el contador de fichas para no etiquetar dos veces la
