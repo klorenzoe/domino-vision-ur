@@ -7,7 +7,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import math
-import warnings
 
 import numpy as np
 
@@ -189,13 +188,6 @@ def run(
             detected = _DetectedTile(tile, center_table_mm)
             if _inside_zone(center_table_mm, config.GAME_ZONE_MM):
                 game_tiles.append(detected)
-                if not tile.reliable:
-                    warnings.warn(
-                        "P2 marcó una ficha de juego como unreliable; P4 la usa "
-                        "pero el resultado puede ser menos fiable",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
             elif _inside_zone(center_table_mm, config.POOL_ZONE_MM):
                 pool_tiles.append(detected)
 

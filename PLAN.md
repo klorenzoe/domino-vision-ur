@@ -121,7 +121,7 @@ Cuando hay algo que avisar, `message` es un objeto en lugar de `null`:
 ```
 
 - `text`: descripción legible del aviso.
-- `origin` ∈ `game | pool | calibration`: de dónde viene el aviso. `calibration` cubre el caso de menos de 3 ArUco visibles (la consulta falla con error en vez de dar coordenadas dudosas).
+- `origin` ∈ `game | pool | calibration | node`: de dónde viene el aviso. `calibration` cubre el caso de menos de 3 ArUco visibles (la consulta falla con error en vez de dar coordenadas dudosas). `node` no lo genera `run()`: lo pone `scripts/domino_node.py` cuando falla antes o durante la consulta (cámara, excepción en `run()`, número fuera de 0–6, nodo ocupado).
 
 Estructura: dos bloques **simétricos**, `game` y `pool`. Cada uno tiene el mismo esqueleto:
 - `found` (booleano): ¿se halló `N` en esa zona?
@@ -149,6 +149,7 @@ Casos sin resultado (los campos de la zona van en `null`):
 | `N` no está en los extremos (se termina, no se busca en el pool) | `false` | `null` (no se evaluó) | `{"text": "Number 4 not found in the game", "origin": "game"}` |
 | `N` en un extremo, pero no hay ficha con `N` en el pool | `true` | `false` | `{"text": "No tile with number 4 found in the pool", "origin": "pool"}` |
 | Menos de 3 ArUco visibles (falla la calibración) | `null` | `null` | `{"text": "Fewer than 3 ArUco markers visible", "origin": "calibration"}` |
+| Error del nodo (cámara, excepción en `run()`, N inválido, ocupado). Solo `domino_node` | `null` | `null` | `{"text": "Cámara de la mesa no disponible", "origin": "node"}` |
 | Encontrado en ambas zonas | `true` | `true` | `null` |
 
 Cuando `N` está en el juego pero no en el pool, el bloque `game` queda completo (incluido `place_robot_mm`) y todos los campos de `pool` van en `null`.
