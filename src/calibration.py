@@ -93,6 +93,23 @@ def detect_markers(
     }
 
 
+def marker_centers_px(
+    frame: np.ndarray,
+    marker_ids: tuple[int, ...] = (0, 1, 2, 3),
+) -> list[dict[str, int | list[float]]]:
+    """Centros de los ArUco detectados en píxeles de la captura original."""
+    markers = detect_markers(frame, marker_ids=marker_ids)
+    centers: list[dict[str, int | list[float]]] = []
+    for marker_id, corners in sorted(markers.items()):
+        center_undistorted = corners.mean(axis=0)
+        center_px = distort_points(center_undistorted.reshape(1, 2))[0]
+        centers.append({
+            "id": int(marker_id),
+            "center_px": [float(center_px[0]), float(center_px[1])],
+        })
+    return centers
+
+
 def marker_corners_mm(marker_id: int) -> np.ndarray:
     """(4, 2) esquinas de un ArUco en mm de mesa."""
     return np.float64(config.ARUCO_TABLE_MM[marker_id]) + _SQUARE * config.ARUCO_SIZE_MM

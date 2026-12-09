@@ -11,6 +11,8 @@ Uso:
     python -m scripts.domino_node                         # rosbridge en esta máquina
     python -m scripts.domino_node --host 192.168.1.50     # laptop de robótica
     python -m scripts.domino_node --cam 1                 # otra cámara
+    python -m scripts.domino_node --classic               # detector clásico (predeterminado)
+    python -m scripts.domino_node --yolo                  # YOLO con el checkpoint predeterminado
     python -m scripts.domino_node --save-trial            # guarda foto + reporte en output/trials/
     python -m scripts.domino_node --test                  # sin cámara: responde un JSON de ejemplo
     python -m scripts.domino_node --test pool             # sin cámara: simula "no hay ficha en el pool"
@@ -35,17 +37,21 @@ import roslibpy
 
 from src import calibration
 from src.camera import open_camera
-from src.logic import run
+from src.logic import TileDetector, run
 
 ROSBRIDGE_PORT = 9090
 STALE_FRAMES = 5  # frames del buffer que se descartan antes de la foto
 TRIALS_DIR = Path("output/trials")  # carpeta de --save-trial (ignorada por git)
+DEFAULT_YOLO_WEIGHTS = (
+    Path("poc_nn") / "yolo" / "runs" / "segment" / "domino-seg-3" / "weights" / "best.pt"
+)
 CASOS_DE_PRUEBA = ("ok", "game", "pool", "calibration")  # opciones de --test
 
 # Respuesta real de run() con assets/scene.png y N = 3 (redondeada). La usa --test.
 # Unidades: mm y grados. center_robot_mm es [x, y, z] en el marco base del robot.
 EJEMPLO_REPORTE = {
     "number": 3,
+    "arucos": [],
     "game": {
         "found": True,
         "side": "right",          # lado del juego visto desde la cámara
@@ -98,20 +104,6 @@ def foto_fresca(cap: cv2.VideoCapture):
         cap.grab()
     ok, frame = cap.read()
     return frame if ok else None
-
-
-def centros_arucos(frame) -> list[dict]:
-    """Centros de los ArUco detectados en píxeles de la captura original."""
-    markers = calibration.detect_markers(frame, marker_ids=(0, 1, 2, 3))
-    centers = []
-    for marker_id, corners in sorted(markers.items()):
-        center_undistorted = corners.mean(axis=0)
-        center_px = calibration.distort_points(center_undistorted.reshape(1, 2))[0]
-        centers.append({
-            "id": int(marker_id),
-            "center_px": [float(center_px[0]), float(center_px[1])],
-        })
-    return centers
 
 
 def guardar_trial(frame, n: int, resp: dict) -> Path:
@@ -168,9 +160,35 @@ def main() -> None:
                         help="índice de la cámara de la mesa (por defecto se busca por nombre)")
     parser.add_argument("--save-trial", action="store_true",
                         help=f"guarda cada foto usada y su reporte en {TRIALS_DIR}/")
+    vision_group = parser.add_mutually_exclusive_group()
+    vision_group.add_argument("--yolo", action="store_true", help="usa el detector YOLO")
+    vision_group.add_argument("--classic", action="store_true", help="usa el detector clásico (predeterminado)")
+    parser.add_argument(
+        "--weights",
+        type=Path,
+        help=f"checkpoint YOLO (predeterminado: {DEFAULT_YOLO_WEIGHTS})",
+    )
+    parser.add_argument("--conf", type=float, default=0.70, help="confianza mínima YOLO")
+    parser.add_argument("--imgsz", type=int, default=640, help="tamaño de inferencia YOLO")
     parser.add_argument("--test", nargs="?", const="ok", choices=CASOS_DE_PRUEBA,
                         help="sin cámara: responde un reporte de ejemplo (por defecto: ok)")
     args = parser.parse_args()
+
+    if not args.yolo and args.weights is not None:
+        parser.error("--weights solo se usa con --yolo")
+    if args.yolo and not args.test:
+        weights = args.weights or DEFAULT_YOLO_WEIGHTS
+        if not weights.is_file():
+            parser.error(f"No existe el checkpoint YOLO: {weights}")
+        from src.neural_tiles import YoloTileDetector
+
+        tile_detector: TileDetector | None = YoloTileDetector(
+            weights,
+            conf=args.conf,
+            imgsz=args.imgsz,
+        )
+    else:
+        tile_detector = None
 
     # En modo de prueba no se abre la cámara
     cap = None
@@ -230,8 +248,11 @@ def main() -> None:
             with warnings.catch_warnings(record=True) as advertencias:
                 warnings.simplefilter("always")
                 try:
-                    resp = run(frame, n)
-                    resp["arucos"] = centros_arucos(frame)
+                    if tile_detector is None:
+                        resp = run(frame, n)
+                    else:
+                        resp = run(frame, n, tile_detector=tile_detector)
+                    resp["arucos"] = calibration.marker_centers_px(frame)
                 except Exception as e:
                     aviso("ERROR", f"Excepción en run(): {e!r}")
                     resp = reporte_de_error(n, f"Excepción en run(): {e!r}")
