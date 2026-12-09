@@ -17,7 +17,7 @@ poc_nn/
   requirements.txt
   sam/                         # origen de imágenes, anotación asistida y pesos SAM
     etiquetar_sam_seg.py
-    images/                    # imágenes originales
+    images/                    # imágenes fuente seleccionadas para anotación
     annotations/               # polígonos revisados y clases.txt
     weights/sam2.1_t.pt
   yolo/                        # todo lo específico de YOLO
@@ -73,20 +73,27 @@ extraídos se guardan en una subcarpeta `frames` y se añaden al etiquetador:
 `--cada 30` significa aproximadamente 1 fotograma por segundo en un vídeo de
 30 fps. Usa `--max-fotogramas` para limitar la cantidad por vídeo.
 
-Valida las etiquetas y la división antes de generar el dataset:
+Valida las etiquetas y la división antes de generar el dataset. `sam\frames`
+puede contener fotogramas todavía sin anotar; usa la carpeta seleccionada
+`sam\images`, donde cada imagen debe tener un `.txt` correspondiente en
+`sam\annotations`:
 
 ```powershell
 .\.venv\Scripts\python.exe poc_nn\yolo\preparar_dataset_seg.py `
-  poc_nn\sam\images poc_nn\sam\annotations `
-  --val scene5 --test scene6 `
+  poc_nn\sam\images `
+  poc_nn\sam\annotations `
+  --val 01_VIDEO_frame003810 `
+  --test 01_VIDEO_frame003660 `
   --out poc_nn\yolo\data\domino `
   --check-only
 ```
 
-Si la comprobación es correcta, añade `--overwrite` para crear/reconstruir la
-carpeta de dataset. **Esta opción reemplaza todo el contenido de `yolo\data\domino`.**
+Si la comprobación es correcta, repite el comando con `--overwrite` en lugar de
+`--check-only`; esto reemplaza todo `poc_nn\yolo\data\domino`. El generador copia
+los pares al dataset organizado en `images` y `labels`; no mueve los archivos
+fuente de `sam`.
 
-Entrena y prueba una imagen:
+Entrena y haz una comprobación visual con una imagen:
 
 ```powershell
 .\.venv\Scripts\python.exe poc_nn\yolo\train_yolo_seg.py `
@@ -95,16 +102,17 @@ Entrena y prueba una imagen:
 
 .\.venv\Scripts\python.exe poc_nn\yolo\predict_yolo_seg.py `
   --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt `
-  --source poc_nn\sam\images\scene5.png `
-  --output poc_nn\yolo\predictions\scene_yolo.png `
+  --source poc_nn\sam\images\01_VIDEO_frame004500.png `
+  --output poc_nn\yolo\predictions\01_VIDEO_frame004500_yolo.png `
   --conf 0.25
 ```
 
 ## Estado y límites
 
-El dataset de ejemplo se reconstruyó desde las anotaciones fuente y ahora tiene
-5 imágenes de entrenamiento, 1 de validación y 1 de prueba, con pares coincidentes.
-Sirve para comprobar el flujo, pero no es suficiente para evaluar generalización.
+Una predicción sobre una imagen y un split con una imagen de validación/prueba
+sirven para comprobar el flujo, no para evaluar generalización. Para una
+evaluación fiable, separa sesiones o vídeos completos y usa varios ejemplos en
+cada conjunto.
 El `data.yaml` generado incluye la ruta local de este equipo; cada compañero debe
 generar su propio archivo con el script de preparación. Antes de integrar YOLO con
 el robot, recopila más sesiones, revisa los falsos positivos y compara con el
@@ -118,12 +126,12 @@ instala primero las dependencias opcionales indicadas arriba y especifica
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.main `
-  --image poc_nn\yolo\data\domino\images\val\scene5.png `
+  --image poc_nn\yolo\data\domino\images\val\01_VIDEO_frame003810.png `
   --number 4 `
   --vision classic
 
 .\.venv\Scripts\python.exe -m src.main `
-  --image poc_nn\yolo\data\domino\images\val\scene5.png `
+  --image poc_nn\yolo\data\domino\images\val\01_VIDEO_frame003810.png `
   --number 4 `
   --vision nn `
   --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt `
