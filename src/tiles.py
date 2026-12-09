@@ -48,7 +48,7 @@ import numpy as np
 #             k = 2.13 px/mm, ficha real 24.1×48.5 mm)
 # ---------------------------------------------------------------------------
 _TILE_AREA_MIN = 1500       # px² – área mínima para un contorno candidato
-_TILE_AREA_MAX = 8500       # px² – área máxima para UNA ficha individual
+_TILE_AREA_MAX = 12000      # px² – área máxima para UNA ficha individual (margen si la vista sale estirada)
 _ASPECT_MIN = 1.4           # relación largo/corto mínima (ficha ~2:1, margen para perspectiva)
 _ASPECT_MAX = 3.2           # máxima para ficha individual
 _PAIR_ASPECT_MAX = 4.5      # máxima para par fusionado (2 fichas pegadas)

@@ -117,22 +117,21 @@ def guardar_trial(frame, n: int, resp: dict) -> Path:
 
 def reporte_de_prueba(n: int, caso: str) -> dict:
     """Reporte de ejemplo para N (modo --test), con los mismos campos y textos que run()."""
-    if caso == "game":
-        resp = reporte_de_error(n, f"Number {n} not found in the game")
-        resp["game"]["found"] = False
-        resp["message"]["origin"] = "game"
-        return resp
-
     if caso == "calibration":
         resp = reporte_de_error(n, "Only ArUco [0] visible, need 2 of [0, 1, 2]")
         resp["message"]["origin"] = "calibration"
         return resp
 
-    # ok y pool parten del ejemplo real, cambiando el 3 por N en las fichas
+    # ok, game y pool parten del ejemplo real, cambiando el 3 por N en las fichas
     resp = copy.deepcopy(EJEMPLO_REPORTE)
     resp["number"] = n
     resp["game"]["values"] = [n, 4]
     resp["pool"]["values"] = [n, 2]
+
+    if caso == "game":  # N no está en el juego, pero el pool se busca igual
+        resp["game"] = {"found": False, "side": None, "robot_side": None, "values": None,
+                        "location": None}
+        resp["message"] = {"text": f"Number {n} not found in the game", "origin": "game"}
 
     if caso == "pool":
         resp["pool"] = {"found": False, "n_position": None, "gripper_yaw_deg": None,

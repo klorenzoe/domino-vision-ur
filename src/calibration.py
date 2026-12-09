@@ -31,12 +31,22 @@ def _load_intrinsics() -> tuple[np.ndarray, np.ndarray, bool]:
     return K, dist, True
 
 
-_K, _DIST, LENS_CALIBRATED = _load_intrinsics()
-# alpha=1: no recorta la imagen
-_K_UND, _ = cv2.getOptimalNewCameraMatrix(_K, _DIST, config.CAMERA_RESOLUTION, 1)
-_UNDISTORT_MAPS = cv2.initUndistortRectifyMap(
-    _K, _DIST, None, _K_UND, config.CAMERA_RESOLUTION, cv2.CV_16SC2
-)
+_K_BASE, _DIST, LENS_CALIBRATED = _load_intrinsics()
+
+
+def _build_intrinsics(size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray, tuple]:
+    """(K, K sin distorsión, mapas) para frames de `size`, escalando K de CAMERA_RESOLUTION."""
+    scale = size[0] / config.CAMERA_RESOLUTION[0]
+    K = _K_BASE.copy()
+    K[:2] *= scale
+    K[:2, 2] = (_K_BASE[:2, 2] + 0.5) * scale - 0.5  # el centro del píxel (0, 0) es (0.5, 0.5)
+    # alpha=1: no recorta la imagen
+    K_und, _ = cv2.getOptimalNewCameraMatrix(K, _DIST, size, 1)
+    return K, K_und, cv2.initUndistortRectifyMap(K, _DIST, None, K_und, size, cv2.CV_16SC2)
+
+
+_SIZE = config.CAMERA_RESOLUTION
+_K, _K_UND, _UNDISTORT_MAPS = _build_intrinsics(_SIZE)
 
 # Esquinas de un ArUco respecto a su centro, en el orden de OpenCV
 _SQUARE = np.float64([[-1, -1], [1, -1], [1, 1], [-1, 1]]) / 2
@@ -46,17 +56,25 @@ class CalibrationError(Exception):
     """Faltan ArUco para calibrar o la imagen no es de la cámara calibrada."""
 
 
-def _check_resolution(frame: np.ndarray) -> None:
-    if (frame.shape[1], frame.shape[0]) != config.CAMERA_RESOLUTION:
+def _use_resolution(frame: np.ndarray) -> None:
+    """Ajusta la calibración al tamaño del frame: la misma vista a otra resolución (misma proporción)."""
+    global _SIZE, _K, _K_UND, _UNDISTORT_MAPS
+    size = (frame.shape[1], frame.shape[0])
+    if size == _SIZE:
+        return
+    expected = config.CAMERA_RESOLUTION
+    if abs(size[0] / size[1] - expected[0] / expected[1]) > 0.01:
         raise CalibrationError(
-            f"Frame is {frame.shape[1]}x{frame.shape[0]}, "
-            f"calibration is for {config.CAMERA_RESOLUTION[0]}x{config.CAMERA_RESOLUTION[1]}"
+            f"Frame is {size[0]}x{size[1]}, calibration is for {expected[0]}x{expected[1]} "
+            "(different aspect ratio)"
         )
+    _K, _K_UND, _UNDISTORT_MAPS = _build_intrinsics(size)
+    _SIZE = size
 
 
 def undistort(frame: np.ndarray) -> np.ndarray:
     """Imagen original -> imagen sin distorsión (mismo tamaño, sin recortar)."""
-    _check_resolution(frame)
+    _use_resolution(frame)
     return cv2.remap(frame, *_UNDISTORT_MAPS, cv2.INTER_LINEAR)
 
 
@@ -97,8 +115,11 @@ def marker_centers_px(
     frame: np.ndarray,
     marker_ids: tuple[int, ...] = (0, 1, 2, 3),
 ) -> list[dict[str, int | list[float]]]:
-    """Centros de los ArUco detectados en píxeles de la captura original."""
-    markers = detect_markers(frame, marker_ids=marker_ids)
+    """Centros de los ArUco detectados en píxeles de la captura original ([] si el frame no sirve)."""
+    try:
+        markers = detect_markers(frame, marker_ids=marker_ids)
+    except CalibrationError:
+        return []
     centers: list[dict[str, int | list[float]]] = []
     for marker_id, corners in sorted(markers.items()):
         center_undistorted = corners.mean(axis=0)
@@ -168,6 +189,7 @@ def rectify(
 
     Por defecto endereza la cara de arriba de las fichas: miden igual en toda la imagen.
     """
+    _use_resolution(frame)
     H = compute_homography(frame, height_mm)
     warped = cv2.remap(frame, *rectify_maps(H), cv2.INTER_LINEAR)
     return warped, H

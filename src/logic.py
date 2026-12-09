@@ -156,8 +156,8 @@ def run(
 
     1. Rectifica y detecta fichas.
     2. Asigna juego/pool por regiones en coordenadas de mesa.
-    3. Revisa los extremos de la fila; si `n` no está, reporta y termina.
-    4. Si está, busca en el pool la ficha con `n` más cercana al robot.
+    3. Revisa los extremos de la fila; si `n` no está, game.found es False y message lo avisa.
+    4. Busca en el pool la ficha con `n` más cercana al robot, esté o no en el juego.
 
     Si no se entrega ``tile_detector``, conserva el segmentador clásico P2.
     Un detector alternativo recibe (frame original, frame rectificado, H).
@@ -192,42 +192,33 @@ def run(
                 pool_tiles.append(detected)
 
         game_tiles.sort(key=lambda item: item.center_table_mm[0])
-        if not game_tiles:
-            return {
-                "number": n,
-                "game": _empty_game(False),
-                "pool": _empty_pool(None),
-                "message": {
-                    "text": f"Number {n} not found in the game",
-                    "origin": "game",
-                },
-            }
 
-        left, right = game_tiles[0], game_tiles[-1]
-        left_values = _read_values(left.tile)
-        right_values = left_values if right is left else _read_values(right.tile)
-        left_matches = _exterior_value(left.tile, left_values, "left") == n
-        right_matches = _exterior_value(right.tile, right_values, "right") == n
+        game_report = _empty_game(False)
+        message = {"text": f"Number {n} not found in the game", "origin": "game"}
+        if game_tiles:
+            left, right = game_tiles[0], game_tiles[-1]
+            left_values = _read_values(left.tile)
+            right_values = left_values if right is left else _read_values(right.tile)
+            left_matches = _exterior_value(left.tile, left_values, "left") == n
+            right_matches = _exterior_value(right.tile, right_values, "right") == n
 
-        if not left_matches and not right_matches:
-            return {
-                "number": n,
-                "game": _empty_game(False),
-                "pool": _empty_pool(None),
-                "message": {
-                    "text": f"Number {n} not found in the game",
-                    "origin": "game",
-                },
-            }
+            if left_matches or right_matches:
+                if left_matches and right_matches:
+                    side = _choose_side(left, right)
+                else:
+                    side = "left" if left_matches else "right"
+                selected_game_tile = left if side == "left" else right
+                selected_game_values = left_values if side == "left" else right_values
+                game_report = {
+                    "found": True,
+                    "side": side,
+                    "robot_side": "right" if side == "left" else "left",
+                    "values": list(selected_game_values),
+                    "location": _location(selected_game_tile, homography),
+                }
+                message = None
 
-        if left_matches and right_matches:
-            side = _choose_side(left, right)
-        else:
-            side = "left" if left_matches else "right"
-        selected_game_tile = left if side == "left" else right
-        selected_game_values = left_values if side == "left" else right_values
-        game_location = _location(selected_game_tile, homography)
-
+        # El pool se busca aunque n no esté en el juego
         matching_pool = []
         for detected in pool_tiles:
             values = _read_values(detected.tile)
@@ -236,24 +227,10 @@ def run(
                 distance = math.hypot(robot_xyz[0], robot_xyz[1])
                 matching_pool.append((distance, detected, values))
 
-        game_report = {
-            "found": True,
-            "side": side,
-            "robot_side": "right" if side == "left" else "left",
-            "values": list(selected_game_values),
-            "location": game_location,
-        }
-
         if not matching_pool:
-            return {
-                "number": n,
-                "game": game_report,
-                "pool": _empty_pool(False),
-                "message": {
-                    "text": f"No tile with number {n} found in the pool",
-                    "origin": "pool",
-                },
-            }
+            if message is None:
+                message = {"text": f"No tile with number {n} found in the pool", "origin": "pool"}
+            return {"number": n, "game": game_report, "pool": _empty_pool(False), "message": message}
 
         _, selected_pool_tile, pool_values = min(matching_pool, key=lambda item: item[0])
         n_position = pips.n_position(
@@ -276,7 +253,7 @@ def run(
                 "values": list(pool_values),
                 "location": _location(selected_pool_tile, homography),
             },
-            "message": None,
+            "message": message,
         }
     except calibration.CalibrationError as exc:
         return _calibration_failure(n, exc)

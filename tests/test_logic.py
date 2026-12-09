@@ -120,7 +120,7 @@ class LogicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "demasiado horizontal"):
                 logic.run(frame, 2)
 
-    def test_does_not_search_pool_when_number_is_absent_from_game_ends(self):
+    def test_searches_pool_even_when_number_is_absent_from_game_ends(self):
         left = make_tile((300.0, 50.0), 0.0, (1, 2))
         right = make_tile((900.0, 50.0), 0.0, (3, 1))
         pool = make_tile((700.0, 150.0), 90.0, (4, 2))
@@ -138,9 +138,10 @@ class LogicTests(unittest.TestCase):
             report = logic.run(frame, 4)
 
         self.assertEqual(report["game"]["found"], False)
-        self.assertIsNone(report["pool"]["found"])
+        self.assertEqual(report["pool"]["found"], True)
+        self.assertEqual(report["pool"]["values"], [4, 2])
         self.assertEqual(report["message"]["origin"], "game")
-        self.assertEqual(reader.call_count, 4)
+        self.assertEqual(reader.call_count, 6)
 
     def test_calibration_error_returns_null_findings(self):
         frame = np.zeros((10, 10, 3), dtype=np.uint8)

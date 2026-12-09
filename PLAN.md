@@ -31,7 +31,7 @@
 | 1 | Detectar fichas y leer sus dos mitades (valor 0–6 de cada una) | lista de fichas `(a, b, posición, orientación, zona)` |
 | 2 | En la **zona de juego**, revisar si `N` está en alguno de los **extremos** de la fila | sí/no |
 | 3 | Si sí → reportar **en qué lado** de la zona de juego está (`left` / `right`) y su ubicación exacta (px, mesa y **marco del robot**) | `side`, `robot_side`, coordenadas, `place_robot_mm` (dónde dejar la ficha nueva), `confidence` (ver §3) |
-| 4 | Si no → reportar *"el número N no se encuentra en la partida"* y **terminar** (no se busca en el pool) | mensaje |
+| 4 | Si no → avisar *"el número N no se encuentra en la partida"* (`game.found = false`) y **seguir** con el pool | mensaje |
 | 5 | En el **pool**, buscar fichas que contengan `N` en cualquiera de sus mitades; si hay varias, quedarse con **la más cercana al robot** | una ficha o *"no se encuentra"* |
 | 6 | Para esa ficha, reportar su ubicación exacta (incluida en el marco del robot) y **si el `N` está arriba o abajo**, más su ángulo, para que el robot sepa **cuánto girar la pinza** (para agarrar) y **cuánto girar la ficha** (para colocarla en el juego con el `N` hacia la cadena) | `pool.n_position` (`up`/`down`), `pool.gripper_yaw_deg`, `pool.place_rotation_deg`, `pool.location` (incluye `angle_deg`), `pool.confidence` |
 
@@ -56,7 +56,7 @@ El sistema alimenta a un **brazo UR** montado en el borde superior de la mesa (s
 | 2 | Coincidencia en pool | Una ficha coincide si **cualquiera** de sus dos mitades vale `N`. |
 | 3 | Fichas dobles (ej. 4\|4) | Se reporta siempre `n_position = "up"` (respuesta binaria). |
 | 4 | Varias coincidencias en pool | Se reporta **solo una**: la más cercana al robot. |
-| 5 | `N` no está en el juego | Reportar y **terminar**; no se busca en el pool. |
+| 5 | `N` no está en el juego | `game.found = false` y `message` lo avisa, pero el pool se busca igual. |
 | 6 | Izquierda/derecha | Se reportan ambas convenciones: `side` (cámara) y `robot_side`. |
 | 7 | Arriba/abajo (pool) | Arriba = lado más cercano al robot; abajo = más lejano. |
 | 8 | Giro de pinza | `gripper_yaw_deg` normalizado a [-90°, 90°]. |
@@ -154,7 +154,8 @@ Casos sin resultado (los campos de la zona van en `null`):
 
 | Caso | `game.found` | `pool.found` | `message` |
 |------|--------------|--------------|-----------|
-| `N` no está en los extremos (se termina, no se busca en el pool) | `false` | `null` (no se evaluó) | `{"text": "Number 4 not found in the game", "origin": "game"}` |
+| `N` no está en los extremos del juego, pero sí en el pool (el pool se busca igual) | `false` | `true` | `{"text": "Number 4 not found in the game", "origin": "game"}` |
+| `N` no está en los extremos del juego ni en el pool | `false` | `false` | `{"text": "Number 4 not found in the game", "origin": "game"}` |
 | `N` en un extremo, pero no hay ficha con `N` en el pool | `true` | `false` | `{"text": "No tile with number 4 found in the pool", "origin": "pool"}` |
 | Menos de 3 ArUco visibles (falla la calibración) | `null` | `null` | `{"text": "Fewer than 3 ArUco markers visible", "origin": "calibration"}` |
 | Error del nodo (cámara, excepción en `run()`, N inválido, ocupado). Solo `domino_node` | `null` | `null` | `{"text": "Cámara de la mesa no disponible", "origin": "node"}` |
