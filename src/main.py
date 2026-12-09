@@ -1,10 +1,11 @@
-"""CLI: python -m src.main --image data/escena.png --number 4 --vision classic"""
+"""CLI: procesa una imagen con visión clásica o YOLO e incluye los centros ArUco."""
 import argparse
 import json
 from pathlib import Path
 
 import cv2
 
+from src import calibration
 from src.logic import run
 
 
@@ -57,6 +58,7 @@ def main() -> None:
         detector = YoloTileDetector(args.weights, conf=args.conf, imgsz=args.imgsz)
         report = run(frame, args.number, tile_detector=detector)
 
+    report["arucos"] = calibration.marker_centers_px(frame)
     print(json.dumps(report, indent=2))
 
 
