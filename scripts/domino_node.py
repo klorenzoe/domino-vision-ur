@@ -11,12 +11,23 @@ Uso:
     python -m scripts.domino_node                         # rosbridge en esta máquina
     python -m scripts.domino_node --host 192.168.1.50     # laptop de robótica
     python -m scripts.domino_node --cam 1                 # otra cámara
+    python -m scripts.domino_node --save-trial            # guarda foto + reporte en output/trials/
+    python -m scripts.domino_node --test                  # sin cámara: responde un JSON de ejemplo
+    python -m scripts.domino_node --test pool             # sin cámara: simula "no hay ficha en el pool"
+
+Modo de prueba (--test): no abre la cámara ni llama a run(). Responde con un reporte de
+ejemplo con el mismo formato que run(), para probar el controlador sin la mesa.
+Casos: ok (ficha encontrada), game (N no está en el juego), pool (no hay ficha en el
+pool) y calibration (faltan ArUco).
 """
 import argparse
+import copy
 import json
 import threading
 import time
 import warnings
+from datetime import datetime
+from pathlib import Path
 
 import src  # noqa: F401  # antes que cv2 (ver src/__init__.py)
 import cv2
@@ -28,6 +39,39 @@ from src.logic import run
 
 ROSBRIDGE_PORT = 9090
 STALE_FRAMES = 5  # frames del buffer que se descartan antes de la foto
+TRIALS_DIR = Path("output/trials")  # carpeta de --save-trial (ignorada por git)
+CASOS_DE_PRUEBA = ("ok", "game", "pool", "calibration")  # opciones de --test
+
+# Respuesta real de run() con assets/scene.png y N = 3 (redondeada). La usa --test.
+# Unidades: mm y grados. center_robot_mm es [x, y, z] en el marco base del robot.
+EJEMPLO_REPORTE = {
+    "number": 3,
+    "game": {
+        "found": True,
+        "side": "right",          # lado del juego visto desde la cámara
+        "robot_side": "left",     # el mismo lado visto desde el robot
+        "values": [3, 4],         # ficha del extremo donde se coloca la nueva
+        "location": {
+            "center_px": [1386.0, 471.4],
+            "center_table_mm": [496.7, 241.9],
+            "center_robot_mm": [-379.9, 348.8, -169.6],
+            "angle_deg": 2.8,
+        },
+    },
+    "pool": {
+        "found": True,
+        "n_position": "up",       # mitad con N: "up" = la más cercana al robot
+        "gripper_yaw_deg": 0.0,   # giro de la pinza para agarrar la ficha
+        "values": [3, 2],         # ficha del pool que hay que recoger
+        "location": {
+            "center_px": [1006.8, 264.0],
+            "center_table_mm": [350.5, 135.0],
+            "center_robot_mm": [-234.2, 241.3, -169.6],
+            "angle_deg": 89.8,
+        },
+    },
+    "message": None,
+}
 
 
 def indice_camara_mesa() -> int:
@@ -56,8 +100,6 @@ def foto_fresca(cap: cv2.VideoCapture):
     return frame if ok else None
 
 
-<<<<<<< Updated upstream
-=======
 def centros_arucos(frame) -> list[dict]:
     """Centros de los ArUco detectados en píxeles de la captura original."""
     markers = calibration.detect_markers(frame, marker_ids=(0, 1, 2, 3))
@@ -81,7 +123,32 @@ def guardar_trial(frame, n: int, resp: dict) -> Path:
     return base.with_suffix(".jpg")
 
 
->>>>>>> Stashed changes
+def reporte_de_prueba(n: int, caso: str) -> dict:
+    """Reporte de ejemplo para N (modo --test), con los mismos campos y textos que run()."""
+    if caso == "game":
+        resp = reporte_de_error(n, f"Number {n} not found in the game")
+        resp["game"]["found"] = False
+        resp["message"]["origin"] = "game"
+        return resp
+
+    if caso == "calibration":
+        resp = reporte_de_error(n, "Only ArUco [0] visible, need 2 of [0, 1, 2]")
+        resp["message"]["origin"] = "calibration"
+        return resp
+
+    # ok y pool parten del ejemplo real, cambiando el 3 por N en las fichas
+    resp = copy.deepcopy(EJEMPLO_REPORTE)
+    resp["number"] = n
+    resp["game"]["values"] = [n, 4]
+    resp["pool"]["values"] = [n, 2]
+
+    if caso == "pool":
+        resp["pool"] = {"found": False, "n_position": None, "gripper_yaw_deg": None,
+                        "values": None, "location": None}
+        resp["message"] = {"text": f"No tile with number {n} found in the pool", "origin": "pool"}
+    return resp
+
+
 def reporte_de_error(n: int, texto: str) -> dict:
     """Reporte vacío con el formato del contrato y el error en message."""
     return {
@@ -99,11 +166,20 @@ def main() -> None:
     parser.add_argument("--host", default="localhost", help="IP de la máquina con rosbridge")
     parser.add_argument("--cam", type=int, default=None,
                         help="índice de la cámara de la mesa (por defecto se busca por nombre)")
+    parser.add_argument("--save-trial", action="store_true",
+                        help=f"guarda cada foto usada y su reporte en {TRIALS_DIR}/")
+    parser.add_argument("--test", nargs="?", const="ok", choices=CASOS_DE_PRUEBA,
+                        help="sin cámara: responde un reporte de ejemplo (por defecto: ok)")
     args = parser.parse_args()
 
-    cam = args.cam if args.cam is not None else indice_camara_mesa()
-    cap = abrir_camara(cam)
-    print(f"Cámara {cam} abierta")
+    # En modo de prueba no se abre la cámara
+    cap = None
+    if args.test:
+        print(f"MODO DE PRUEBA ({args.test}): sin cámara, se responde un reporte de ejemplo")
+    else:
+        cam = args.cam if args.cam is not None else indice_camara_mesa()
+        cap = abrir_camara(cam)
+        print(f"Cámara {cam} abierta")
 
     # 1. Conexión con rosbridge (roslibpy se reconecta solo)
     ros = roslibpy.Ros(host=args.host, port=ROSBRIDGE_PORT)
@@ -125,12 +201,26 @@ def main() -> None:
         report.publish({"data": json.dumps(resp)})
         print(f"← Reporte publicado para {resp['number']}")
 
+    def avisar_mensaje(resp: dict) -> None:
+        """Copia message del reporte al monitor: ERROR si falta calibración, WARN si no."""
+        message = resp.get("message")
+        if message:
+            level = "ERROR" if message["origin"] == "calibration" else "WARN"
+            aviso(level, message["text"])
+
     # Una petición a la vez
     ocupado = threading.Lock()
 
     # 3. Foto + run(), en un hilo aparte para no bloquear la comunicación
     def atender(n: int) -> None:
         try:
+            # Modo de prueba: reporte de ejemplo en lugar de foto + run()
+            if args.test:
+                resp = reporte_de_prueba(n, args.test)
+                publicar_reporte(resp)
+                avisar_mensaje(resp)
+                return
+
             frame = foto_fresca(cap)
             if frame is None:
                 aviso("ERROR", "Cámara de la mesa no disponible")
@@ -143,26 +233,21 @@ def main() -> None:
                     resp = run(frame, n)
                     resp["arucos"] = centros_arucos(frame)
                 except Exception as e:
-<<<<<<< Updated upstream
                     aviso("ERROR", f"Excepción en run(): {e!r}")
-                    return publicar_reporte(reporte_de_error(n, f"Excepción en run(): {e!r}"))
-=======
-                    aviso("ERROR", f"Excepción al procesar la captura: {e!r}")
-                    resp = reporte_de_error(n, f"Excepción al procesar la captura: {e!r}")
+                    resp = reporte_de_error(n, f"Excepción en run(): {e!r}")
                     if args.save_trial:
                         print(f"Trial guardado: {guardar_trial(frame, n, resp)}")
                     return publicar_reporte(resp)
->>>>>>> Stashed changes
 
             publicar_reporte(resp)
+
+            if args.save_trial:
+                print(f"Trial guardado: {guardar_trial(frame, n, resp)}")
 
             for texto in sorted({str(w.message) for w in advertencias}):
                 aviso("WARN", texto)
 
-            message = resp.get("message")
-            if message:
-                level = "ERROR" if message["origin"] == "calibration" else "WARN"
-                aviso(level, message["text"])
+            avisar_mensaje(resp)
         finally:
             ocupado.release()
 
@@ -198,7 +283,8 @@ def main() -> None:
     finally:
         request.unsubscribe()
         ros.terminate()
-        cap.release()
+        if cap is not None:
+            cap.release()
 
 
 if __name__ == "__main__":
