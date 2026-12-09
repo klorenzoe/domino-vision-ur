@@ -1,0 +1,21 @@
+{
+  "number": 4,
+  "game": {
+    "found": null,
+    "side": null,
+    "robot_side": null,
+    "values": null,
+    "location": null
+  },
+  "pool": {
+    "found": null,
+    "n_position": null,
+    "gripper_yaw_deg": null,
+    "values": null,
+    "location": null
+  },
+  "message": {
+    "text": "Only ArUco [0] visible, need 2 of [0, 1, 2]",
+    "origin": "calibration"
+  }
+}

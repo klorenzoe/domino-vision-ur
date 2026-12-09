@@ -79,6 +79,10 @@ El sistema alimenta a un **brazo UR** montado en el borde superior de la mesa (s
 ```json
 {
   "number": 4,
+  "arucos": [
+    {"id": 0, "center_px": [412.5, 308.2]},
+    {"id": 1, "center_px": [1502.1, 290.7]}
+  ],
   "game": {
     "found": true,
     "side": "right",
@@ -110,6 +114,10 @@ El sistema alimenta a un **brazo UR** montado en el borde superior de la mesa (s
   "message": null
 }
 ```
+
+`arucos` contiene los centros de los marcadores detectados en la captura original,
+ordenados por ID. Incluye los IDs 0, 1, 2 y 3 que estén visibles; cada elemento
+contiene `id` y `center_px`. Si no se detecta ninguno, se envía una lista vacía.
 
 Cuando hay algo que avisar, `message` es un objeto en lugar de `null`:
 
