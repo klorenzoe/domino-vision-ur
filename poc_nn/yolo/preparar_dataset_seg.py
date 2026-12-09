@@ -15,7 +15,9 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 
 
 def nombre_grupo(imagen: Path) -> str:
-    """Usa el texto anterior al primer guion bajo para agrupar capturas."""
+    """Agrupa fotogramas por vídeo o capturas por el prefijo anterior al guion bajo."""
+    if "_frame" in imagen.stem:
+        return imagen.stem.split("_frame", maxsplit=1)[0]
     return imagen.stem.split("_", maxsplit=1)[0]
 
 
@@ -54,15 +56,15 @@ def main() -> None:
         "--val",
         nargs="+",
         default=[],
-        metavar="PREFIJO",
-        help="prefijos de grupo para validación (p. ej. scene5)",
+        metavar="GRUPO_O_IMAGEN",
+        help="grupos completos o nombres base de imágenes para validación",
     )
     parser.add_argument(
         "--test",
         nargs="+",
         default=[],
-        metavar="PREFIJO",
-        help="prefijos de grupo para prueba (p. ej. scene6)",
+        metavar="GRUPO_O_IMAGEN",
+        help="grupos completos o nombres base de imágenes para prueba",
     )
     parser.add_argument(
         "--out",
@@ -132,23 +134,36 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
 
-    prefijos = {nombre_grupo(imagen) for imagen in imagenes}
-    prefijos_val = set(args.val)
-    prefijos_test = set(args.test)
-    if prefijos_val & prefijos_test:
-        parser.error("Un mismo prefijo no puede pertenecer a validación y prueba.")
-    desconocidos = (prefijos_val | prefijos_test) - prefijos
+    grupos = {nombre_grupo(imagen) for imagen in imagenes}
+    nombres = {imagen.stem for imagen in imagenes}
+    selectores_val = set(args.val)
+    selectores_test = set(args.test)
+    desconocidos = (selectores_val | selectores_test) - grupos - nombres
     if desconocidos:
-        parser.error("Prefijos sin imágenes correspondientes: " + ", ".join(sorted(desconocidos)))
+        parser.error(
+            "Grupos o imágenes sin coincidencias: " + ", ".join(sorted(desconocidos))
+        )
+
+    imagenes_val = {
+        imagen
+        for imagen in imagenes
+        if imagen.stem in selectores_val or nombre_grupo(imagen) in selectores_val
+    }
+    imagenes_test = {
+        imagen
+        for imagen in imagenes
+        if imagen.stem in selectores_test or nombre_grupo(imagen) in selectores_test
+    }
+    if imagenes_val & imagenes_test:
+        parser.error("Una o más imágenes quedaron asignadas a validación y prueba.")
 
     particiones: dict[str, list[Path]] = {"train": [], "val": [], "test": []}
     for indice, imagen in enumerate(imagenes):
-        prefijo = nombre_grupo(imagen)
-        if prefijo in prefijos_test:
+        if imagen in imagenes_test:
             parte = "test"
-        elif prefijo in prefijos_val:
+        elif imagen in imagenes_val:
             parte = "val"
-        elif prefijos_val or prefijos_test:
+        elif selectores_val or selectores_test:
             parte = "train"
         elif len(imagenes) >= 3 and indice == len(imagenes) - 1:
             parte = "test"

@@ -11,10 +11,9 @@ El modelo detecta y separa fichas como instancias. Esta PoC todavía no lee los
 puntos, no determina qué ficha jugar y no entrega una pose al robot. El flujo
 clásico sigue siendo la referencia mientras se completa la evaluación.
 
-El dataset de ejemplo se reconstruyó desde las imágenes y anotaciones fuente y
-ahora contiene siete escenas con pares coincidentes (5 train, 1 val y 1 test).
-Sirve para comprobar que el flujo técnico funciona, no para medir el rendimiento
-en situaciones nuevas.
+El conjunto local contiene imágenes seleccionadas de un vídeo y sus anotaciones.
+Sirve para comprobar el flujo técnico, no para medir el rendimiento en escenas
+nuevas; las imágenes de un mismo vídeo son muy parecidas entre sí.
 
 ## 1. Preparar el equipo
 
@@ -55,20 +54,29 @@ La estructura de carpetas está resumida en el [README de la PoC](README.md).
 
 ## 2. Organizar las capturas
 
-Guarden las imágenes originales en `poc_nn\sam\images`. No editen ni
-sobrescriban los originales. Para cada imagen debe existir un archivo `.txt` con
-el mismo nombre base en `poc_nn\sam\annotations`; por ejemplo:
+Guarden en `poc_nn\sam\images` las imágenes que sí van a usar y anotar. Para cada
+imagen de esa carpeta debe existir un archivo `.txt` con el mismo nombre base en
+`poc_nn\sam\annotations`; por ejemplo:
 
 ```text
 images\sesion01_0001.png
 annotations\sesion01_0001.txt
 ```
 
-El prefijo anterior al primer `_` identifica el grupo de captura. Mantengan
-todas las imágenes de una misma sesión o vídeo en el mismo grupo, así no se
-filtran fotogramas casi idénticos entre entrenamiento y prueba. Usen varios
-grupos independientes, por ejemplo `sesion01_0001.png`,
-`sesion02_0001.png` y `sesion03_0001.png`.
+El grupo se identifica por el prefijo del nombre: para fotogramas llamados
+`01_VIDEO_frame000030.png`, el grupo es `01_VIDEO`; en otros nombres, se usa el
+texto anterior al primer `_` (por ejemplo, `sesion01` en
+`sesion01_0001.png`). Mantengan todas las imágenes de una misma sesión o vídeo
+en el mismo grupo, así no se filtran fotogramas casi idénticos entre
+entrenamiento y prueba. Usen varios grupos independientes, por ejemplo
+`sesion01_0001.png`, `sesion02_0001.png` y `sesion03_0001.png`.
+
+Al extraer un vídeo, `poc_nn\sam\frames\<video>` puede contener muchos
+fotogramas que todavía no tienen anotación. No pasen esa carpeta directamente al
+generador salvo que cada fotograma tenga su `.txt` correspondiente: el
+generador exige parejas completas. En este repositorio, los 73 fotogramas
+anotados ya están seleccionados en `poc_nn\sam\images`, con sus `.txt` en
+`poc_nn\sam\annotations`.
 
 Incluyan diversidad real: fichas sueltas y en cadena, diferentes orientaciones
 y posiciones, oclusiones parciales, sombras e iluminación. Es preferible tener
@@ -161,31 +169,40 @@ puede decidir si el polígono sigue correctamente el objeto.
 
 ## 5. Validar y construir el dataset
 
-Elijan grupos completos para validación y prueba. No usen una escena de la misma
-sesión en entrenamiento y otra en prueba. Sustituyan `sesion08` y `sesion09` por
-prefijos que existan en los nombres de sus propias capturas.
+Para una evaluación real, elijan grupos completos (sesiones o vídeos) para
+validación y prueba. No mezclen fotogramas de una misma sesión entre
+entrenamiento y prueba. `--val` y `--test` aceptan nombres de grupo o nombres
+base exactos de imágenes, sin extensión. Seleccionar imágenes exactas sirve
+para una comprobación técnica, pero puede filtrar fotogramas casi idénticos entre
+conjuntos.
 
 Primero hagan una comprobación que no escribe ni modifica archivos:
 
 ```powershell
 .\.venv\Scripts\python.exe poc_nn\yolo\preparar_dataset_seg.py `
-  poc_nn\sam\images poc_nn\sam\annotations `
-  --val sesion08 --test sesion09 `
+  poc_nn\sam\images `
+  poc_nn\sam\annotations `
+  --val 01_VIDEO_frame003810 `
+  --test 01_VIDEO_frame003660 `
   --out poc_nn\yolo\data\domino `
   --check-only
 ```
 
 La salida debe confirmar que hay imágenes de entrenamiento y validación y
-mostrar la cantidad asignada a cada conjunto. Si informa imágenes sin etiqueta,
-etiquetas sin imagen, clases o polígonos inválidos, corrijan el origen antes de
-continuar.
+mostrar la cantidad asignada a cada conjunto (con las 73 parejas actuales:
+71 train, 1 val y 1 test). Si informa imágenes sin etiqueta, etiquetas sin
+imagen, clases o polígonos inválidos, corrijan el origen antes de continuar.
+Los selectores deben coincidir con imágenes de `sam\images`, no solo con
+fotogramas existentes en `sam\frames`.
 
 Cuando la comprobación sea correcta, generen la estructura que leerá Ultralytics:
 
 ```powershell
 .\.venv\Scripts\python.exe poc_nn\yolo\preparar_dataset_seg.py `
-  poc_nn\sam\images poc_nn\sam\annotations `
-  --val sesion08 --test sesion09 `
+  poc_nn\sam\images `
+  poc_nn\sam\annotations `
+  --val 01_VIDEO_frame003810 `
+  --test 01_VIDEO_frame003660 `
   --out poc_nn\yolo\data\domino `
   --overwrite
 ```
@@ -195,16 +212,17 @@ Cuando la comprobación sea correcta, generen la estructura que leerá Ultralyti
 resultante debe tener imágenes y etiquetas con nombres coincidentes en
 `train`, `val` y `test`, además de `data.yaml`.
 
-El generador escribe en `data.yaml` la ruta absoluta de la carpeta de dataset en
-el equipo actual. Cada compañero debe ejecutar el generador localmente; no
-reutilicen un `data.yaml` generado en otra máquina.
+El generador copia los pares a `images\train|val|test` y
+`labels\train|val|test`; los originales de `sam\images` y las anotaciones fuente
+no se mueven. Escribe en `data.yaml` la ruta absoluta local, así que cada
+integrante debe generar su propio archivo. En PowerShell, el carácter de
+continuación `` ` `` debe ser el último carácter de cada línea.
 
-Para verificar el flujo con las siete imágenes de ejemplo, usen los prefijos
-`scene5` y `scene6` en las opciones `--val` y `--test`. El generador asigna cinco
-imágenes a train y una a cada conjunto de evaluación. Sirve para probar el flujo,
-pero una sola escena por conjunto no constituye una evaluación representativa.
-No mezclen el conjunto `test` con entrenamiento ni lo usen para ajustar
-repetidamente los parámetros.
+Con una imagen en `val` y otra en `test` se puede verificar que el generador y
+YOLO leen los datos, pero no evaluar precisión ni generalización. Además, al
+proceder ambas del mismo vídeo, son una comprobación con posible fuga temporal.
+Para métricas útiles, anoten varias sesiones/vídeos y reserven vídeos completos
+para `val` y `test`; mantengan `test` apartado hasta la evaluación final.
 
 ## 6. Entrenar YOLO-seg
 
@@ -247,13 +265,14 @@ Para guardar una vista previa:
 ```powershell
 .\.venv\Scripts\python.exe poc_nn\yolo\predict_yolo_seg.py `
   --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt `
-  --source poc_nn\sam\images\scene5.png `
-  --output poc_nn\yolo\predictions\scene_yolo.png `
+  --source poc_nn\sam\images\01_VIDEO_frame004500.png `
+  --output poc_nn\yolo\predictions\01_VIDEO_frame004500_yolo.png `
   --conf 0.25
 ```
 
-Cambien `--source` por una imagen de prueba y `--weights` por el `best.pt` de su
-entrenamiento. Un umbral de confianza más alto puede quitar falsos positivos,
+Cambien `--source` por una imagen y `--weights` por el `best.pt` de su
+entrenamiento. Esta predicción puntual es una comprobación visual, no una
+evaluación del modelo. Un umbral de confianza más alto puede quitar falsos positivos,
 pero también ocultar fichas reales; ajústenlo con `val`, no con `test`.
 
 ## 8. Qué hacer al llegar nuevas imágenes
