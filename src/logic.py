@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import math
+import warnings
 
 import numpy as np
 
@@ -146,6 +147,39 @@ def _calibration_failure(n: int, error: calibration.CalibrationError) -> dict:
     }
 
 
+def _warn_discarded_in_game_zone(rejected: list[dict], game_tiles: list) -> None:
+    """Avisa de objetos que se descartaron en la zona de juego cuando ahí no quedó ninguna ficha (máx. 3 avisos).
+
+    Solo en ese caso: si ya hay fichas del juego, un objeto suelto (cinta, base de un ArUco) no cambia el
+    resultado y avisar de cada uno llenaría el monitor de ruido.
+    """
+    if game_tiles:
+        return
+    avisados = 0
+    for item in rejected:
+        x = item["center_px"][0] / config.WARP_PX_PER_MM
+        y = item["center_px"][1] / config.WARP_PX_PER_MM
+        if not _inside_zone((x, y), config.GAME_ZONE_MM):
+            continue
+        warnings.warn(f"Object discarded in the game zone at ({x:.0f}, {y:.0f}) mm: {item['reason']}")
+        avisados += 1
+        if avisados == 3:
+            break
+
+
+COSENO_MIN_JUEGO = 0.5  # como game_side: una ficha del juego a menos de 30° de la vertical no define izquierda/derecha
+
+
+def _warn_if_nearly_vertical(left: "_DetectedTile", right: "_DetectedTile") -> None:
+    for detected in (left, right) if left is not right else (left,):
+        if abs(math.cos(math.radians(detected.tile.angle_deg))) < COSENO_MIN_JUEGO:
+            x, y = detected.center_table_mm
+            warnings.warn(
+                f"Game-zone tile at ({x:.0f}, {y:.0f}) mm is nearly vertical "
+                f"({detected.tile.angle_deg:.0f} deg): its exterior half is uncertain"
+            )
+
+
 def run(
     frame: np.ndarray,
     n: int,
@@ -173,11 +207,12 @@ def run(
 
     try:
         rectified, homography = calibration.rectify(frame)
-        detected_tiles = (
-            tiles.detect_tiles(rectified)
-            if tile_detector is None
-            else tile_detector(frame, rectified, homography)
-        )
+        rejected: list[dict] = []
+        if tile_detector is None:
+            detected_tiles = tiles.detect_tiles(rectified, rejected=rejected)
+        else:
+            detected_tiles = tile_detector(frame, rectified, homography)
+            rejected = list(getattr(tile_detector, "rejected", None) or [])
         game_tiles = []
         pool_tiles = []
         for tile in detected_tiles:
@@ -192,11 +227,13 @@ def run(
                 pool_tiles.append(detected)
 
         game_tiles.sort(key=lambda item: item.center_table_mm[0])
+        _warn_discarded_in_game_zone(rejected, game_tiles)
 
         game_report = _empty_game(False)
         message = {"text": f"Number {n} not found in the game", "origin": "game"}
         if game_tiles:
             left, right = game_tiles[0], game_tiles[-1]
+            _warn_if_nearly_vertical(left, right)
             left_values = _read_values(left.tile)
             right_values = left_values if right is left else _read_values(right.tile)
             left_matches = _exterior_value(left.tile, left_values, "left") == n
