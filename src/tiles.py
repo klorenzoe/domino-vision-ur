@@ -49,7 +49,7 @@ import numpy as np
 # ---------------------------------------------------------------------------
 _TILE_AREA_MIN = 1500       # px² – área mínima para un contorno candidato
 _TILE_AREA_MAX = 12000      # px² – área máxima para UNA ficha individual (margen si la vista sale estirada)
-_ASPECT_MIN = 1.4           # relación largo/corto mínima (ficha ~2:1, margen para perspectiva)
+_ASPECT_MIN = 1.3           # relación largo/corto mínima (ficha ~2:1; 1.4 descartaba una ficha suelta cuya cara lateral se ve: 1.35)
 _ASPECT_MAX = 3.2           # máxima para ficha individual
 _PAIR_ASPECT_MAX = 4.5      # máxima para par fusionado (2 fichas pegadas)
 _CHAIN_ASPECT_MIN = 4.5     # por encima → cadena (3+ fichas en zona de juego)
@@ -61,6 +61,8 @@ _CROP_H = 40                # px – alto del recorte canónico (eje corto)
 _MORPH_CLOSE_K = 7          # kernel cierre (rellena barra central)
 _MORPH_OPEN_K = 5           # kernel apertura (elimina ruido fino)
 _SOLIDITY_MIN = 0.70        # solidez mínima (descartar formas irregulares)
+_ASPECT_FALLBACK_MIN = 1.15  # si un bloque casi cuadrado no se separa en fichas, se acepta como UNA ficha desde esta relación...
+_SINGLE_FALLBACK_AREA_MAX = 9000  # ...y hasta esta área (px²); más grande ya parece más de una ficha
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +462,35 @@ def _split_touching_pool(
     return []
 
 
+def _single_tile(img, cnt, center, short, long, angle) -> "Tile":
+    """Ficha individual a partir de su contorno (recorte enderezado y mitades)."""
+    crop = _extract_crop(img, center, (short, long), angle)
+    half_a, half_b = _split_halves(crop)
+    return Tile(
+        contour=cnt,
+        center_px=(float(center[0]), float(center[1])),
+        angle_deg=float(angle),
+        size_px=(float(short), float(long)),
+        crop=crop,
+        halves=(half_a, half_b),
+    )
+
+
+def _reject(rejected, reason: str, cnt, area: float, aspect: float | None = None) -> None:
+    """Anota un contorno descartado (si el llamador pidió la lista). Sirve para avisar en vez de perderlo en silencio."""
+    if rejected is None:
+        return
+    m = cv2.moments(cnt)
+    if m["m00"] <= 0:
+        return
+    rejected.append({
+        "reason": reason,
+        "center_px": (float(m["m10"] / m["m00"]), float(m["m01"] / m["m00"])),
+        "area": float(area),
+        "aspect": None if aspect is None else float(aspect),
+    })
+
+
 # ---------------------------------------------------------------------------
 # API pública
 # ---------------------------------------------------------------------------
@@ -468,6 +499,7 @@ def detect_tiles(
     img: np.ndarray,
     safe_zone: tuple[float, float, float, float] | None = None,
     use_calibration_zones: bool = True,
+    rejected: list[dict] | None = None,
 ) -> list[Tile]:
     """Detecta todas las fichas en la imagen rectificada (cenital).
 
@@ -478,6 +510,9 @@ def detect_tiles(
         use_calibration_zones: si ``safe_zone`` es ``None`` y esto es ``True``,
             se obtiene la zona segura de ``calibration.zones_px()['safe']``.
             Si es ``False``, se usa el respaldo de margen fijo al borde.
+
+        rejected: si se pasa una lista, se le añaden los contornos de tamaño de ficha
+            que se descartaron por su forma: ``{"reason", "center_px", "area", "aspect"}``.
 
     Returns:
         Lista de ``Tile`` con contorno, centro, ángulo, tamaño,
@@ -541,6 +576,7 @@ def detect_tiles(
         # --- Filtro 3: solidez ---
         hull_area = cv2.contourArea(cv2.convexHull(cnt))
         if hull_area > 0 and (area / hull_area) < _SOLIDITY_MIN:
+            _reject(rejected, "irregular shape (hand, shadow or glare?)", cnt, area)
             continue
 
         # --- Geometría ---
@@ -552,6 +588,7 @@ def detect_tiles(
 
         # --- Filtro 4: lado corto mínimo ---
         if short < _SHORT_SIDE_MIN:
+            _reject(rejected, "too thin", cnt, area, long / short)
             continue
 
         aspect = long / short
@@ -562,27 +599,23 @@ def detect_tiles(
                 and short >= _SHORT_SIDE_MIN):
             # Dos fichas en la pool pegadas forman un bloque casi cuadrado.
             # Intentar separar con erosión progresiva.
-            tiles.extend(
-                _split_touching_pool(cnt, img, mask, center, (short, long), angle)
-            )
+            pieces = _split_touching_pool(cnt, img, mask, center, (short, long), angle)
+            if pieces:
+                tiles.extend(pieces)
+            elif area <= _SINGLE_FALLBACK_AREA_MAX and aspect >= _ASPECT_FALLBACK_MIN:
+                # No se pudo separar: es una sola ficha cuya cara lateral la engorda
+                # (típico de una ficha tumbada en la zona de juego), no la pierdas.
+                tiles.append(_single_tile(img, cnt, center, short, long, angle))
+            else:
+                _reject(rejected, "touching tiles could not be separated", cnt, area, aspect)
             continue
 
         # --- Ficha individual: aspecto ∈ [1.5, 3.2] ---
         if _ASPECT_MIN <= aspect <= _ASPECT_MAX:
             if area > _TILE_AREA_MAX:
+                _reject(rejected, "too large (hand, glare or several tiles?)", cnt, area, aspect)
                 continue
-            crop = _extract_crop(img, center, (short, long), angle)
-            half_a, half_b = _split_halves(crop)
-            tiles.append(
-                Tile(
-                    contour=cnt,
-                    center_px=(float(center[0]), float(center[1])),
-                    angle_deg=float(angle),
-                    size_px=(float(short), float(long)),
-                    crop=crop,
-                    halves=(half_a, half_b),
-                )
-            )
+            tiles.append(_single_tile(img, cnt, center, short, long, angle))
 
         # --- Par/trío fusionado: aspecto ∈ (3.2, 6.0] ---
         elif _ASPECT_MAX < aspect <= _PAIR_ASPECT_MAX:
@@ -596,5 +629,8 @@ def detect_tiles(
             for t in chain:
                 t.reliable = False
             tiles.extend(chain)
+
+        else:
+            _reject(rejected, "aspect ratio out of range", cnt, area, aspect)
 
     return tiles

@@ -142,6 +142,7 @@ class YoloTileDetector:
         *,
         model: _SegmentationModel | None = None,
     ) -> None:
+        self.rejected: list[dict] = []  # máscaras descartadas por su forma en la última llamada
         if not 0.0 <= conf <= 1.0:
             raise ValueError("conf debe estar entre 0 y 1")
         if imgsz < 1:
@@ -187,6 +188,7 @@ class YoloTileDetector:
         rectified_frame: np.ndarray,
         homography: np.ndarray,
     ) -> list[tiles.Tile]:
+        self.rejected = []
         results = self._model.predict(
             source=source_frame,
             conf=self.conf,
@@ -271,8 +273,23 @@ class YoloTileDetector:
             rect = cv2.minAreaRect(contour)
             side_a, side_b = rect[1]
             short_side, long_side = sorted((side_a, side_b))
-            if short_side <= 0 or not 1.4 <= long_side / short_side <= 3.2:
+            if short_side <= 0:
                 continue
+            aspect = long_side / short_side
+            if not tiles._ASPECT_MIN <= aspect <= tiles._ASPECT_MAX:
+                if aspect >= tiles._ASPECT_FALLBACK_MIN and aspect < tiles._ASPECT_MIN \
+                        and cv2.contourArea(contour) <= tiles._SINGLE_FALLBACK_AREA_MAX:
+                    pass  # ficha tumbada con el costado visible: se acepta como en el detector clásico
+                else:
+                    m = cv2.moments(contour)
+                    if m["m00"] > 0:
+                        self.rejected.append({
+                            "reason": "aspect ratio out of range",
+                            "center_px": (float(m["m10"] / m["m00"]), float(m["m01"] / m["m00"])),
+                            "area": float(cv2.contourArea(contour)),
+                            "aspect": float(aspect),
+                        })
+                    continue
 
             isolated_frame = _isolate_instance(rectified_frame, rectified_mask)
             detected.append(
