@@ -120,19 +120,19 @@ pipeline clásico sobre un conjunto de prueba independiente.
 
 ## Comparar el backend YOLO sin reemplazar el clásico
 
-El CLI sigue usando P2 clásico por defecto. Para comparar YOLO-seg en una imagen,
+El CLI usa la visión clásica por defecto. Para comparar YOLO-seg en una foto,
 instala primero las dependencias opcionales indicadas arriba y especifica
 `--vision nn` junto con un checkpoint entrenado con la única clase `domino`:
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.main `
-  --image poc_nn\yolo\data\domino\images\val\01_VIDEO_frame003810.png `
-  --number 4 `
+  --image assets\20261211-171954-n5.jpg `
+  --number 5 `
   --vision classic
 
 .\.venv\Scripts\python.exe -m src.main `
-  --image poc_nn\yolo\data\domino\images\val\01_VIDEO_frame003810.png `
-  --number 4 `
+  --image assets\20261211-171954-n5.jpg `
+  --number 5 `
   --vision nn `
   --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt `
   --conf 0.25 `
@@ -140,8 +140,16 @@ instala primero las dependencias opcionales indicadas arriba y especifica
 ```
 
 La primera orden conserva el segmentador clásico; la segunda activa el adaptador
-neuronal de [src/neural_tiles.py](../src/neural_tiles.py). El adaptador transforma
-las máscaras a la vista rectificada y las entrega con la interfaz `Tile` existente.
+neuronal de [src/neural_tiles.py](../src/neural_tiles.py). YOLO solo aporta las cajas
+de las fichas: el adaptador proyecta cada máscara a la vista cenital de la zona de
+juego y de la del pool, y `src/tiles.py` lee los puntos igual que en la ruta clásica.
+La respuesta tiene el mismo contrato (`contract/topics.md`) con cualquiera de los dos.
+En el nodo de ROS se elige con `--yolo`:
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.domino_node --yolo --weights poc_nn\yolo\runs\segment\domino-seg\weights\best.pt
+```
+
 No se modifica el modelo clásico ni se instala Ultralytics como dependencia
 obligatoria del proyecto: el peso se carga solo al elegir YOLO. El resultado actual
 es experimental y no debe usarse para mover el robot sin evaluación independiente

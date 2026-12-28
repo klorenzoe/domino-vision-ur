@@ -2,9 +2,6 @@ import importlib
 import sys
 import unittest
 from types import ModuleType
-from unittest.mock import patch
-
-import numpy as np
 
 original_roslibpy = sys.modules.get("roslibpy")
 sys.modules["roslibpy"] = ModuleType("roslibpy")
@@ -16,37 +13,40 @@ finally:
     else:
         sys.modules["roslibpy"] = original_roslibpy
 
+CONTRACT_KEYS = {"number", "found", "tile", "side", "pick", "place", "aruco_error_mm", "message"}
+
 
 class DominoNodeTests(unittest.TestCase):
-    def test_marker_centers_are_sorted_and_reported_in_original_pixels(self):
-        corners = {
-            0: np.array([[1.0, 2.0], [5.0, 2.0], [5.0, 6.0], [1.0, 6.0]]),
-            1: np.array([[3.0, 4.0], [7.0, 4.0], [7.0, 8.0], [3.0, 8.0]]),
-            2: np.array([[10.0, 10.0], [14.0, 10.0], [14.0, 14.0], [10.0, 14.0]]),
-            3: np.array([[12.0, 14.0], [16.0, 14.0], [16.0, 18.0], [12.0, 18.0]]),
+    def test_error_report_keeps_the_contract_format(self):
+        report = domino_node.reporte_de_error(3, "Table camera not available")
+
+        self.assertEqual(set(report), CONTRACT_KEYS)
+        self.assertEqual(report["number"], 3)
+        self.assertFalse(report["found"])
+        self.assertEqual(report["message"], "Table camera not available")
+
+    def test_example_report_is_a_real_answer_with_the_contract_fields(self):
+        self.assertEqual(set(domino_node.EJEMPLO_REPORTE), CONTRACT_KEYS)
+        self.assertEqual(set(domino_node.EJEMPLO_REPORTE["pick"]), {"x", "y", "yaw", "grasp", "open_mm"})
+        self.assertEqual(set(domino_node.EJEMPLO_REPORTE["place"]), {"x", "y", "yaw", "release_mm"})
+
+    def test_test_mode_cases_use_the_contract_messages(self):
+        expected = {
+            "game": "Number 4 not found at the ends of the game",
+            "pool": "No tile with number 4 in the pool",
+            "calibration": "Only ArUco [0] visible, need 2 of [0, 1, 2]",
         }
+        for case, message in expected.items():
+            with self.subTest(case=case):
+                report = domino_node.reporte_de_prueba(4, case)
+                self.assertEqual(set(report), CONTRACT_KEYS)
+                self.assertFalse(report["found"])
+                self.assertEqual(report["message"], message)
 
-        with (
-            patch.object(domino_node.calibration, "detect_markers", return_value=corners) as detect_markers,
-            patch.object(
-                domino_node.calibration,
-                "distort_points",
-                side_effect=lambda points: points + np.array([100.0, 200.0]),
-            ),
-        ):
-            frame = np.zeros((1, 1, 3), dtype=np.uint8)
-            centers = domino_node.calibration.marker_centers_px(frame)
-            detect_markers.assert_called_once_with(frame, marker_ids=(0, 1, 2, 3))
-
-        self.assertEqual(centers, [
-            {"id": 0, "center_px": [103.0, 204.0]},
-            {"id": 1, "center_px": [105.0, 206.0]},
-            {"id": 2, "center_px": [112.0, 212.0]},
-            {"id": 3, "center_px": [114.0, 216.0]},
-        ])
-
-    def test_error_report_includes_empty_aruco_list(self):
-        self.assertEqual(domino_node.reporte_de_error(3, "error")["arucos"], [])
+        ok = domino_node.reporte_de_prueba(4, "ok")
+        self.assertTrue(ok["found"])
+        self.assertEqual((ok["number"], ok["tile"][0]), (4, 4))
+        self.assertIsNone(ok["message"])
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 """Vista en vivo de la cámara. Teclas en pantalla; al salir imprime exposición y ganancia.
 
 z: zonas de juego y pool encima (con los ArUco) · u: imagen original / sin distorsión (yaml del lente)
-t: vista cenital de la mesa (la de rectify()).
+t: vista cenital de pool + juego (la que usa tiles.detect).
 
 Uso: python -m scripts.camera_preview
 """
+
+from __future__ import annotations
 
 import threading
 import time
@@ -36,8 +38,7 @@ SWITCH_KEY = "n"  # siguiente cámara detectada
 ZONES_KEY = "z"  # mostrar / ocultar las zonas
 UNDISTORT_KEY = "u"  # imagen original / sin distorsión
 TOP_KEY = "t"  # vista cenital
-TOP_MAP_STEP = 8  # mapas de la vista cenital cada 8 px e interpolados: ~50x más rápido, < 0.1 px de error
-TOP_MOVE_PX = 0.5  # se rehacen los mapas solo si la mesa se movió más que esto en la imagen
+POOL, GAME = config.POOL_ZONE_ROBOT_MM, config.GAME_ZONE_ROBOT_MM
 ZONES_PERIOD_S = 0.2  # cada cuánto se recalcula la posición de la mesa con los ArUco
 PRESET_KEY = "p"  # siguiente combinación de CAMERA_PRESETS
 PRESETS = list(config.CAMERA_PRESETS)
@@ -185,55 +186,33 @@ def render(
 
 
 class ZoneTracker(threading.Thread):
-    """Homografía mesa -> imagen con los ArUco, recalculada en paralelo al video.
+    """Pose de la mesa con los ArUco, recalculada en paralelo al video.
 
     La mesa no se mueve: basta con recalcularla cada ZONES_PERIOD_S con el último frame.
     """
 
-    def __init__(self, calibration) -> None:
+    def __init__(self) -> None:
         super().__init__(daemon=True)
-        self.calibration = calibration
         self.lock = threading.Lock()
         self.pending: np.ndarray | None = None
-        self.H: np.ndarray | None = None
+        self.view: calibration.TableView | None = None
         self.ok = False  # la última vez se vieron suficientes ArUco
-        self.want_maps = False  # calcular también los mapas de la vista cenital
-        self.maps: tuple[np.ndarray, np.ndarray] | None = None
-        self._maps_corners: np.ndarray | None = None  # esquinas de la mesa en px con las que se hicieron
 
     def submit(self, frame: np.ndarray) -> None:
         with self.lock:
             self.pending = frame
 
-    def latest(self) -> tuple[np.ndarray | None, bool]:
+    def latest(self) -> tuple[calibration.TableView | None, bool]:
         with self.lock:
-            return self.H, self.ok
-
-    def latest_maps(self) -> tuple[np.ndarray, np.ndarray] | None:
-        with self.lock:
-            return self.maps
+            return self.view, self.ok
 
     def clear(self) -> None:
         with self.lock:
-            self.pending, self.H, self.ok, self.maps = None, None, False, None
-            self._maps_corners = None
-
-    def _update_maps(self, H: np.ndarray) -> None:
-        """Rehace los mapas de la vista cenital solo si la mesa se movió en la imagen."""
-        w, h = config.TABLE_SIZE_MM
-        corners = self.calibration.table_mm_to_undistorted_px_many([(0, 0), (w, 0), (w, h), (0, h)], H)
-        if (
-            self.maps is not None
-            and self._maps_corners is not None
-            and np.abs(corners - self._maps_corners).max() < TOP_MOVE_PX
-        ):
-            return
-        maps = self.calibration.rectify_maps(H, TOP_MAP_STEP)
-        with self.lock:
-            self.maps, self._maps_corners = maps, corners
+            self.pending, self.view, self.ok = None, None, False
 
     def run(self) -> None:
-        cal = self.calibration
+        from src import calibration  # aquí: calibrate_camera importa este módulo sin tener el yaml del lente
+
         while True:
             with self.lock:
                 frame, self.pending = self.pending, None
@@ -241,12 +220,10 @@ class ZoneTracker(threading.Thread):
                 time.sleep(0.02)
                 continue
             try:
-                H = cal.plane_homography(*cal.estimate_pose(frame), config.RECTIFY_HEIGHT_MM)
+                view = calibration.locate_table(frame)
                 with self.lock:
-                    self.H, self.ok = H, True
-                if self.want_maps:
-                    self._update_maps(H)
-            except cal.CalibrationError:  # pocos ArUco: se queda la última H, si había
+                    self.view, self.ok = view, True
+            except calibration.CalibrationError:  # pocos ArUco: se queda la última pose, si había
                 with self.lock:
                     self.ok = False
             time.sleep(ZONES_PERIOD_S)
@@ -284,7 +261,7 @@ def main() -> None:
     real = reported(cap)
     counts = {key: 0 for key in CAPTURE_KEYS}
     show_zones = show_undistorted = show_top = False
-    tracker = ZoneTracker(calibration)
+    tracker = ZoneTracker()
     tracker.start()
     stamps = deque(maxlen=30)  # tiempos de los últimos 30 frames
     # redimensionable a mano, conservando la relación de aspecto; arranca en PREVIEW_SIZE
@@ -303,33 +280,27 @@ def main() -> None:
 
         if show_zones or show_top:
             tracker.submit(frame)
-        H, seen = tracker.latest()
-        maps = tracker.latest_maps() if show_top else None
+        table, seen = tracker.latest()
 
-        if maps is not None:  # cenital: 1 mm = WARP_PX_PER_MM px, ajustada a la ventana
-            img, k, (dx, dy) = fit(cv2.remap(frame, *maps, cv2.INTER_LINEAR), PREVIEW_SIZE)
-            to_px = lambda p: p * config.WARP_PX_PER_MM * k + (dx, dy)  # noqa: E731
+        if show_top and table is not None:  # cenital de pool + juego: 1 mm = WARP_PX_PER_MM px
+            zone = (min(POOL[0], GAME[0]), min(POOL[1], GAME[1]), max(POOL[2], GAME[2]), max(POOL[3], GAME[3]))
+            img, k, (dx, dy) = fit(calibration.warp_zone(frame, table, zone), PREVIEW_SIZE)
+            x0, y0, _, _ = calibration.zone_table(zone)
+            to_px = lambda p: (p - (x0, y0)) * config.WARP_PX_PER_MM * k + (dx, dy)  # noqa: E731
         else:
             view = calibration.undistort(frame) if show_undistorted else frame
             img = cv2.resize(view, PREVIEW_SIZE, interpolation=cv2.INTER_AREA)
-            mm_to_px = (
-                calibration.table_mm_to_undistorted_px_many
-                if show_undistorted
-                else calibration.table_mm_to_px_many
-            )
-            to_px = lambda p: mm_to_px(p, H) * SCALE  # noqa: E731
+            to_px = lambda p: calibration.table_to_px(p, table, not show_undistorted) * SCALE  # noqa: E731
 
-        arucos = "" if seen else " (arucos not found)" if H is None else " (arucos lost)"
+        arucos = "" if seen else " (arucos not found)" if table is None else " (arucos lost)"
         zones = "off"
         if show_zones:
-            if H is not None:
+            if table is not None:
                 img = draw_zones(img, to_px, 2, 0.6)
             zones = "on" + arucos
 
         if show_top:
-            lens = "top view" + ("" if maps is not None else arucos or " (computing)")
-        elif not calibration.LENS_CALIBRATED:
-            lens = "original (no lens yaml)"
+            lens = "top view" + ("" if table is not None else arucos or " (computing)")
         else:
             lens = "undistorted" if show_undistorted else "original"
 
@@ -343,11 +314,10 @@ def main() -> None:
             counts[key] += 1
         elif key == ZONES_KEY:
             show_zones = not show_zones
-        elif key == UNDISTORT_KEY and calibration.LENS_CALIBRATED:
+        elif key == UNDISTORT_KEY:
             show_undistorted, show_top = not show_undistorted, False
         elif key == TOP_KEY:
             show_top = not show_top
-            tracker.want_maps = show_top
         elif key == SWITCH_KEY:
             cap.release()  # MSMF no abre la misma cámara dos veces
             index, cap = open_from(names, index + 1)

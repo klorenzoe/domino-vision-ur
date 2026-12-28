@@ -1,9 +1,9 @@
-"""Evalúa read_half contra las etiquetas hechas a mano (P3).
+"""Evalúa la lectura de puntos contra las etiquetas hechas a mano (P3).
 
-Compara lo que lee pips.read_half con data/labels.json y muestra:
+Compara lo que lee pips.count_pips con data/labels.json y muestra:
   - la exactitud (% de mitades correctas),
   - la matriz de confusión 0..6 (filas = valor real, columnas = valor leído),
-  - la lista de errores, con su confianza.
+  - la lista de errores.
 
 Uso:
     python -m scripts.eval_pips             # solo muestra resultados
@@ -21,9 +21,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src import calibration, pips, tiles
+from src import calibration, config, pips, tiles
 
 ARCHIVO_ETIQUETAS = "data/labels.json"
+ZONAS = {  # nombre en las etiquetas -> (zona en el marco robot, pista de orientación A → B)
+    "game": (config.GAME_ZONE_ROBOT_MM, tiles.RIGHT),
+    "pool": (config.POOL_ZONE_ROBOT_MM, tiles.DOWN),
+}
 CARPETA_EVIDENCIA = Path("output/debug_pips")
 AMPLIACION = 8  # se agranda cada panel para ver bien los puntos
 VERDE = (0, 200, 0)
@@ -67,29 +71,44 @@ def guardar_evidencia(mitad, nombre_archivo, real, leido, carpeta=CARPETA_EVIDEN
     cv2.imwrite(str(carpeta / nombre_archivo), cv2.vconcat([franja, imagen]))
 
 
+def leer_mitades_etiquetadas(ruta_imagen, fichas_etiquetadas):
+    """[(nombre de ficha, vista, caja, pista, (A, B) reales)] de las fichas etiquetadas de una imagen.
+
+    Mismo camino que el pipeline: calibrar (P1), vista cenital de cada zona y detectar fichas (P2);
+    se ordenan de izquierda a derecha como las etiquetas. Si el número de fichas no coincide
+    con las etiquetas, falla: hay que revisar la detección o re-etiquetar.
+    """
+    frame = cv2.imread(ruta_imagen)
+    tabla = calibration.locate_table(frame)
+    resultado = []
+    for zona, reales in fichas_etiquetadas.items():
+        zona_robot, pista = ZONAS[zona]
+        vista = calibration.warp_zone(frame, tabla, zona_robot)
+        fichas = sorted((f for f in tiles.detect(vista, pista) if f.ok), key=lambda f: f.center_px[0])
+        if len(fichas) != len(reales):
+            raise SystemExit(f"{ruta_imagen} ({zona}): se detectaron {len(fichas)} fichas, hay {len(reales)} etiquetadas")
+        for i, (ficha, valores) in enumerate(zip(fichas, reales)):
+            resultado.append((f"{zona}{i}", vista, ficha.box, pista, valores))
+    return resultado
+
+
 def evaluar_imagen(ruta_imagen, fichas_etiquetadas, matriz, errores, guardar):
     """Lee todas las mitades etiquetadas de una imagen y anota los resultados.
 
     Suma cada resultado en `matriz` y agrega los fallos a la lista `errores`.
     Devuelve cuántas mitades evaluó.
     """
-    # Mismo camino que el pipeline: rectificar (P1) y detectar fichas (P2).
-    rectificada = calibration.rectify(cv2.imread(ruta_imagen))[0]
-    fichas = tiles.detect_tiles(rectificada)
-
     evaluadas = 0
-    for numero, valores_reales in fichas_etiquetadas.items():
-        ficha = fichas[int(numero)]
-        for nombre_mitad, mitad in zip("ab", ficha.halves):
-            real = valores_reales[nombre_mitad]
-            leido, confianza = pips.read_half(mitad)
-            matriz[real][leido] += 1
+    for nombre, vista, caja, pista, valores_reales in leer_mitades_etiquetadas(ruta_imagen, fichas_etiquetadas):
+        for nombre_mitad, mitad, real in zip("AB", tiles.tile_halves(vista, caja, pista), valores_reales):
+            leido = pips.count_pips(mitad)
+            matriz[real][min(leido, pips.MAX_PIPS)] += 1
             evaluadas += 1
 
             if leido != real:
-                errores.append((ruta_imagen, numero, nombre_mitad, real, leido, confianza))
+                errores.append((ruta_imagen, nombre, nombre_mitad, real, leido))
             if guardar:
-                nombre_archivo = f"tile_{int(numero):02d}_half{nombre_mitad.upper()}.png"
+                nombre_archivo = f"{Path(ruta_imagen).stem}_{nombre}_half{nombre_mitad}.png"
                 guardar_evidencia(mitad, nombre_archivo, real, leido)
     return evaluadas
 
@@ -105,8 +124,8 @@ def mostrar_resultados(matriz, errores, total):
         print(f"real {real} " + " ".join(f"{matriz[real][c]:3d}" for c in range(7)))
 
     print(f"\nErrores ({len(errores)}):")
-    for ruta_imagen, numero, nombre_mitad, real, leido, confianza in errores:
-        print(f"  {ruta_imagen} ficha #{numero} mitad {nombre_mitad.upper()}: real={real} leído={leido} conf={confianza:.2f}")
+    for ruta_imagen, nombre, nombre_mitad, real, leido in errores:
+        print(f"  {ruta_imagen} ficha {nombre} mitad {nombre_mitad}: real={real} leído={leido}")
 
 
 def main():

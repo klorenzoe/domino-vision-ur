@@ -1,107 +1,72 @@
-"""Casos límite de la detección de fichas: que no se pierdan en silencio y que se avise cuando se descartan."""
+"""Casos límite: números inválidos, falta de ArUco, bloques que no son fichas y juego no reconocido."""
 
 import unittest
-import warnings
-from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from src import config, logic, neural_tiles, tiles
+from src import config, logic, tiles
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+SIZE_PX = [round(v * config.WARP_PX_PER_MM) for v in config.DOMINO_SIZE_MM]   # (corto, largo) de una ficha
 
 
-def imagen_con_bloque(ancho, alto, cx=300, cy=250):
-    """Imagen oscura con un bloque claro: sirve de 'ficha' con la relación largo/corto que se quiera."""
+def vista_con_bloque(ancho, alto, cx=300, cy=250):
+    """Vista oscura con un bloque claro: sirve de 'ficha' con la relación largo/corto que se quiera."""
     img = np.full((500, 600, 3), 30, np.uint8)
     cv2.rectangle(img, (cx - ancho // 2, cy - alto // 2), (cx + ancho // 2, cy + alto // 2), (225, 235, 235), -1)
     return img
 
 
-class ClasicoTests(unittest.TestCase):
-    def test_ficha_suelta_tumbada_con_relacion_baja_no_se_pierde(self):
-        # 101x75 (relación 1.35): lo que sale una ficha tumbada cuando se le ve el costado
-        self.assertEqual(len(tiles.detect_tiles(imagen_con_bloque(101, 75), use_calibration_zones=False)), 1)
+class DeteccionTests(unittest.TestCase):
+    def test_bloque_del_tamano_de_una_ficha_se_detecta(self):
+        corto, largo = SIZE_PX
+        self.assertEqual(len(tiles.detect(vista_con_bloque(corto, largo))), 1)
 
-    def test_el_respaldo_salva_la_ficha_aunque_el_limite_sea_el_antiguo(self):
-        with patch.object(tiles, "_ASPECT_MIN", 1.4):
-            self.assertEqual(len(tiles.detect_tiles(imagen_con_bloque(101, 75), use_calibration_zones=False)), 1)
+    def test_bloque_con_costado_visible_sigue_siendo_ficha(self):
+        # una ficha tumbada se ve más ancha (se le ve el costado): relación ~1.5
+        corto, largo = SIZE_PX
+        self.assertEqual(len(tiles.detect(vista_con_bloque(round(corto * 1.3), largo))), 1)
 
-    def test_bloque_cuadrado_que_no_se_separa_se_anota_como_descartado(self):
-        rechazados = []
-        encontradas = tiles.detect_tiles(imagen_con_bloque(75, 75), use_calibration_zones=False, rejected=rechazados)
-        self.assertEqual(encontradas, [])
-        self.assertEqual([r["reason"] for r in rechazados], ["touching tiles could not be separated"])
+    def test_cuadrado_como_un_aruco_no_es_ficha(self):
+        self.assertEqual(tiles.detect(vista_con_bloque(150, 150)), [])
 
-    def test_objeto_grande_e_irregular_se_anota_como_descartado(self):
+    def test_objeto_grande_e_irregular_no_es_ficha(self):
         img = np.full((500, 600, 3), 30, np.uint8)
         mano = np.array([[200, 150], [420, 140], [460, 230], [400, 330], [300, 320], [240, 260], [180, 240]], np.int32)
         cv2.fillPoly(img, [mano], (170, 200, 230))
-        rechazados = []
-        self.assertEqual(tiles.detect_tiles(img, use_calibration_zones=False, rejected=rechazados), [])
-        self.assertEqual(len(rechazados), 1)
-        self.assertIn("too large", rechazados[0]["reason"])
+        self.assertEqual(tiles.detect(img), [])
+
+    def test_mesa_vacia_no_da_fichas(self):
+        self.assertEqual(tiles.detect(np.full((500, 600, 3), 30, np.uint8)), [])
+        self.assertEqual(tiles.bright_blobs(np.full((500, 600, 3), 30, np.uint8)), 0)
 
 
-class FakeModel:
-    names = {0: "domino"}
+class RunTests(unittest.TestCase):
+    def test_numero_invalido_responde_con_el_motivo(self):
+        for n in (-1, 7, "3", None, True):
+            with self.subTest(n=n):
+                respuesta = logic.run(np.zeros((2, 2, 3), np.uint8), n)
+                self.assertFalse(respuesta["found"])
+                self.assertEqual(respuesta["message"], f"Invalid number {n} (must be 0-6)")
 
-    def __init__(self, result):
-        self.result = result
+    def test_foto_de_otro_tamano_o_sin_aruco_responde_con_el_motivo(self):
+        respuesta = logic.run(np.zeros((1080, 1920, 3), np.uint8), 3)
+        self.assertEqual(respuesta["message"], "Only ArUco [] visible, need 2 of [0, 1, 2]")
+        self.assertIsNone(respuesta["aruco_error_mm"])
 
-    def predict(self, source, *, conf, imgsz, verbose, retina_masks):
-        return [self.result]
+        respuesta = logic.run(np.zeros((480, 640, 3), np.uint8), 3)
+        self.assertTrue(respuesta["message"].startswith("Frame is 640x480"))
 
-
-class YoloTests(unittest.TestCase):
-    def detectar(self, alto, ancho):
-        mascara = np.zeros((1, 100, 100), dtype=np.float32)
-        mascara[0, 20:20 + alto, 10:10 + ancho] = 1.0
-        resultado = SimpleNamespace(
-            boxes=SimpleNamespace(cls=np.array([0.0]), conf=np.array([0.9])),
-            masks=SimpleNamespace(data=mascara),
-        )
-        detector = neural_tiles.YoloTileDetector("unused.pt", model=FakeModel(resultado))
-        frame = np.zeros((100, 100, 3), dtype=np.uint8)
-        y, x = np.indices(frame.shape[:2], dtype=np.float32)
-        with patch.object(neural_tiles.calibration, "rectify_maps", return_value=(x, y)):
-            return detector, detector(frame, frame, np.eye(3))
-
-    def test_ficha_tumbada_con_relacion_baja_se_acepta(self):
-        _, encontradas = self.detectar(alto=50, ancho=60)  # relación 1.2
-        self.assertEqual(len(encontradas), 1)
-
-    def test_mascara_cuadrada_se_descarta_y_se_anota(self):
-        detector, encontradas = self.detectar(alto=60, ancho=60)  # relación 1.0
-        self.assertEqual(encontradas, [])
-        self.assertEqual([r["reason"] for r in detector.rejected], ["aspect ratio out of range"])
-
-
-class AvisosTests(unittest.TestCase):
-    def descartado_en_juego(self):
-        x, y = 300.0, 270.0  # mm de mesa, dentro de GAME_ZONE_MM
-        return {"reason": "too large (hand, glare or several tiles?)", "area": 9000.0, "aspect": 1.3,
-                "center_px": (x * config.WARP_PX_PER_MM, y * config.WARP_PX_PER_MM)}
-
-    def test_avisa_si_se_descarto_algo_y_el_juego_quedo_vacio(self):
-        with self.assertWarnsRegex(UserWarning, "Object discarded in the game zone"):
-            logic._warn_discarded_in_game_zone([self.descartado_en_juego()], [])
-
-    def test_no_avisa_si_el_juego_ya_tiene_fichas(self):
-        with warnings.catch_warnings(record=True) as avisos:
-            warnings.simplefilter("always")
-            logic._warn_discarded_in_game_zone([self.descartado_en_juego()], [object()])
-        self.assertEqual(avisos, [])
-
-    def test_avisa_de_ficha_del_juego_casi_vertical(self):
-        ficha = tiles.Tile(
-            contour=np.empty((0, 1, 2), dtype=np.int32), center_px=(640.0, 600.0), angle_deg=85.0,
-            size_px=(50.0, 100.0), crop=np.zeros((4, 8, 3), np.uint8),
-            halves=(np.zeros((4, 4, 3), np.uint8), np.zeros((4, 4, 3), np.uint8)),
-        )
-        detectada = logic._DetectedTile(ficha, (300.0, 280.0))
-        with self.assertWarnsRegex(UserWarning, "nearly vertical"):
-            logic._warn_if_nearly_vertical(detectada, detectada)
+    def test_fila_de_juego_que_no_se_reconoce_avisa_en_vez_de_suponer_juego_vacio(self):
+        frame = cv2.imread(str(ASSETS / "testlab1.jpg"))
+        with patch.object(tiles, "detect", return_value=[]), patch.object(tiles, "bright_blobs", return_value=2):
+            respuesta = logic.run(frame, 3)
+        self.assertFalse(respuesta["found"])
+        self.assertEqual(respuesta["message"], "Game row not recognized (tiles touching or out of the zone?)")
+        self.assertIsNone(respuesta["place"])
 
 
 if __name__ == "__main__":

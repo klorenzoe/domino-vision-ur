@@ -1,183 +1,37 @@
-"""[D] Lógica de negocio (P4).
+"""[D] Lógica de negocio (P4): qué ficha del pool agarrar para el número N y dónde dejarla.
 
-Contrato de salida: ver PLAN.md §3.
+Contrato de salida: contract/topics.md (el mismo que usa el robot). Unidades: m y rad en el marco
+robot (world = base_link).
 """
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 import math
-import warnings
 
+import cv2
 import numpy as np
 
-from src import calibration, config, pips, tiles
+from src import calibration, config, game_side, gripper, tiles
 
+# detector(frame, view, zone_robot, view_img, hint) -> fichas de esa zona. None = visión clásica
 TileDetector = Callable[
-    [np.ndarray, np.ndarray, np.ndarray],
+    [np.ndarray, calibration.TableView, tuple, np.ndarray, tuple],
     list[tiles.Tile],
 ]
 
 
-@dataclass(frozen=True)
-class _DetectedTile:
-    tile: tiles.Tile
-    center_table_mm: tuple[float, float]
+def _answer(n: int, message: str | None, **fields) -> dict:
+    base = {"number": n, "found": False, "tile": None, "side": None, "pick": None,
+            "place": None, "aruco_error_mm": None, "message": message}
+    base.update(fields)
+    return base
 
 
-def _empty_game(found: bool | None) -> dict:
-    return {
-        "found": found,
-        "side": None,
-        "robot_side": None,
-        "values": None,
-        "location": None,
-    }
-
-
-def _empty_pool(found: bool | None) -> dict:
-    return {
-        "found": found,
-        "n_position": None,
-        "gripper_yaw_deg": None,
-        "values": None,
-        "location": None,
-    }
-
-
-def _inside_zone(
-    point: tuple[float, float],
-    zone: tuple[float, float, float, float],
-) -> bool:
-    x, y = point
-    x0, y0, x1, y1 = zone
-    return min(x0, x1) <= x <= max(x0, x1) and min(y0, y1) <= y <= max(y0, y1)
-
-
-def _read_values(tile: tiles.Tile) -> tuple[int, int]:
-    values = []
-    for half in tile.halves:
-        result = pips.read_half(half)
-        if not isinstance(result, (tuple, list)) or len(result) != 2:
-            raise TypeError("pips.read_half debe devolver (valor, confianza)")
-        value, confidence = result
-        if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-            raise TypeError(f"pips.read_half devolvió un valor no entero: {value!r}")
-        if not 0 <= int(value) <= 6:
-            raise ValueError(f"pips.read_half devolvió un valor fuera de 0..6: {value!r}")
-        try:
-            confidence = float(confidence)
-        except (TypeError, ValueError) as exc:
-            raise TypeError("La confianza de pips.read_half debe ser numérica") from exc
-        if not math.isfinite(confidence):
-            raise ValueError("La confianza de pips.read_half debe ser finita")
-        values.append(int(value))
-    return values[0], values[1]
-
-
-def _exterior_value(
-    tile: tiles.Tile,
-    values: tuple[int, int],
-    side: str,
-) -> int:
-    # P2 define A→B en el sentido del eje largo con ángulo [0, 180).
-    a_to_b_x = math.cos(math.radians(tile.angle_deg))
-    a_is_left = a_to_b_x >= 0
-    half_index = (0 if a_is_left else 1) if side == "left" else (1 if a_is_left else 0)
-    return values[half_index]
-
-
-def _space_at_end(
-    detected: _DetectedTile,
-    side: str,
-) -> float:
-    x, _ = detected.center_table_mm
-    short_px, long_px = detected.tile.size_px
-    angle = math.radians(detected.tile.angle_deg)
-    half_extent_x_mm = (
-        long_px * abs(math.cos(angle)) + short_px * abs(math.sin(angle))
-    ) / (2 * config.WARP_PX_PER_MM)
-    x_min, _, x_max, _ = config.GAME_ZONE_MM
-    if side == "left":
-        return max(0.0, x - half_extent_x_mm - min(x_min, x_max))
-    return max(0.0, max(x_min, x_max) - x - half_extent_x_mm)
-
-
-def _choose_side(left: _DetectedTile, right: _DetectedTile) -> str:
-    selection = config.GAME_SIDE_SELECTION
-    if selection in ("left", "right"):
-        return selection
-    if selection == "most_space":
-        # En un empate se conserva una elección determinista: izquierda desde cámara.
-        return (
-            "left"
-            if _space_at_end(left, "left") >= _space_at_end(right, "right")
-            else "right"
-        )
-    raise ValueError(
-        "config.GAME_SIDE_SELECTION debe ser 'left', 'right' o 'most_space', "
-        f"no {selection!r}"
-    )
-
-
-def _location(
-    detected: _DetectedTile,
-    homography: np.ndarray,
-) -> dict:
-    center_px = calibration.table_mm_to_px(detected.center_table_mm, homography)
-    center_robot_mm = calibration.table_to_robot(detected.center_table_mm)
-    angle_deg = calibration.table_angle_to_robot_deg(detected.tile.angle_deg) % 360.0
-    return {
-        "center_px": [float(center_px[0]), float(center_px[1])],
-        "center_table_mm": [
-            float(detected.center_table_mm[0]),
-            float(detected.center_table_mm[1]),
-        ],
-        "center_robot_mm": [float(value) for value in center_robot_mm],
-        "angle_deg": float(angle_deg),
-    }
-
-
-def _calibration_failure(n: int, error: calibration.CalibrationError) -> dict:
-    return {
-        "number": n,
-        "game": _empty_game(None),
-        "pool": _empty_pool(None),
-        "message": {"text": str(error), "origin": "calibration"},
-    }
-
-
-def _warn_discarded_in_game_zone(rejected: list[dict], game_tiles: list) -> None:
-    """Avisa de objetos que se descartaron en la zona de juego cuando ahí no quedó ninguna ficha (máx. 3 avisos).
-
-    Solo en ese caso: si ya hay fichas del juego, un objeto suelto (cinta, base de un ArUco) no cambia el
-    resultado y avisar de cada uno llenaría el monitor de ruido.
-    """
-    if game_tiles:
-        return
-    avisados = 0
-    for item in rejected:
-        x = item["center_px"][0] / config.WARP_PX_PER_MM
-        y = item["center_px"][1] / config.WARP_PX_PER_MM
-        if not _inside_zone((x, y), config.GAME_ZONE_MM):
-            continue
-        warnings.warn(f"Object discarded in the game zone at ({x:.0f}, {y:.0f}) mm: {item['reason']}")
-        avisados += 1
-        if avisados == 3:
-            break
-
-
-COSENO_MIN_JUEGO = 0.5  # como game_side: una ficha del juego a menos de 30° de la vertical no define izquierda/derecha
-
-
-def _warn_if_nearly_vertical(left: "_DetectedTile", right: "_DetectedTile") -> None:
-    for detected in (left, right) if left is not right else (left,):
-        if abs(math.cos(math.radians(detected.tile.angle_deg))) < COSENO_MIN_JUEGO:
-            x, y = detected.center_table_mm
-            warnings.warn(
-                f"Game-zone tile at ({x:.0f}, {y:.0f}) mm is nearly vertical "
-                f"({detected.tile.angle_deg:.0f} deg): its exterior half is uncertain"
-            )
+def _robot_pose(center_table, direction_table) -> dict:
+    """Punto y dirección de mesa → {"x", "y" (m), "yaw" (rad)} en el marco robot."""
+    x, y = calibration.table_to_robot(center_table)
+    yaw = calibration.table_angle_to_robot(math.atan2(direction_table[1], direction_table[0]))
+    return {"x": round(x / 1000, 4), "y": round(y / 1000, 4), "yaw": round(yaw, 4)}
 
 
 def run(
@@ -185,112 +39,131 @@ def run(
     n: int,
     *,
     tile_detector: TileDetector | None = None,
+    debug: dict | None = None,
 ) -> dict:
-    """Procesa una captura para el número `n` y devuelve el reporte (dict del §3).
+    """Procesa una captura para el número `n` (0-6) y devuelve la respuesta del contrato.
 
-    1. Rectifica y detecta fichas.
-    2. Asigna juego/pool por regiones en coordenadas de mesa.
-    3. Revisa los extremos de la fila; si `n` no está, game.found es False y message lo avisa.
-    4. Busca en el pool la ficha con `n` más cercana al robot, esté o no en el juego.
+    1. Calibra con los ArUco y arma la vista cenital del juego y la del pool.
+    2. Juego: ¿n está en la mitad exterior de la ficha de un extremo? (game_side) Si en ambos, gana
+       el lugar más cercano al robot. Juego vacío: GAME_START_ROBOT_MM (side "center").
+    3. Pool: la ficha con n más cercana al robot, dentro de REACH_*_MM y con espacio para la pinza.
+    yaw = dirección de la mitad con n (ahora y donde debe quedar).
 
-    Si no se entrega ``tile_detector``, conserva el segmentador clásico P2.
-    Un detector alternativo recibe (frame original, frame rectificado, H).
+    `tile_detector`: alternativa a la visión clásica para encontrar las fichas (p. ej. YOLO).
+    `debug` (dict) recibe las vistas y las fichas para dibujar con `draw`.
     """
     if isinstance(n, bool) or not isinstance(n, (int, np.integer)) or not 0 <= int(n) <= 6:
-        raise ValueError("n debe ser un entero entre 0 y 6")
+        return _answer(n, f"Invalid number {n} (must be 0-6)")
     n = int(n)
-    if config.GAME_SIDE_SELECTION not in ("left", "right", "most_space"):
-        raise ValueError(
-            "config.GAME_SIDE_SELECTION debe ser 'left', 'right' o 'most_space', "
-            f"no {config.GAME_SIDE_SELECTION!r}"
-        )
-
     try:
-        rectified, homography = calibration.rectify(frame)
-        rejected: list[dict] = []
+        view = calibration.locate_table(frame)
+    except calibration.CalibrationError as e:
+        return _answer(n, str(e))
+    error = round(view.error_mm, 1)
+
+    game_img = calibration.warp_zone(frame, view, config.GAME_ZONE_ROBOT_MM)
+    pool_img = calibration.warp_zone(frame, view, config.POOL_ZONE_ROBOT_MM)
+
+    def detect(zone, img, hint):
         if tile_detector is None:
-            detected_tiles = tiles.detect_tiles(rectified, rejected=rejected)
-        else:
-            detected_tiles = tile_detector(frame, rectified, homography)
-            rejected = list(getattr(tile_detector, "rejected", None) or [])
-        game_tiles = []
-        pool_tiles = []
-        for tile in detected_tiles:
-            center_table_mm = (
-                float(tile.center_px[0] / config.WARP_PX_PER_MM),
-                float(tile.center_px[1] / config.WARP_PX_PER_MM),
-            )
-            detected = _DetectedTile(tile, center_table_mm)
-            if _inside_zone(center_table_mm, config.GAME_ZONE_MM):
-                game_tiles.append(detected)
-            elif _inside_zone(center_table_mm, config.POOL_ZONE_MM):
-                pool_tiles.append(detected)
+            return tiles.detect(img, hint)
+        return tile_detector(frame, view, zone, img, hint)
 
-        game_tiles.sort(key=lambda item: item.center_table_mm[0])
-        _warn_discarded_in_game_zone(rejected, game_tiles)
+    game = [t for t in detect(config.GAME_ZONE_ROBOT_MM, game_img, tiles.RIGHT) if t.ok]
+    pool = [t for t in detect(config.POOL_ZONE_ROBOT_MM, pool_img, tiles.DOWN) if t.ok]
+    if debug is not None:
+        debug.update(game_img=game_img, pool_img=pool_img, game=game, pool=pool)
 
-        game_report = _empty_game(False)
-        message = {"text": f"Number {n} not found in the game", "origin": "game"}
-        if game_tiles:
-            left, right = game_tiles[0], game_tiles[-1]
-            _warn_if_nearly_vertical(left, right)
-            left_values = _read_values(left.tile)
-            right_values = left_values if right is left else _read_values(right.tile)
-            left_matches = _exterior_value(left.tile, left_values, "left") == n
-            right_matches = _exterior_value(right.tile, right_values, "right") == n
+    # --- 1. Extremos del juego (o juego vacío) ---
+    start = not game
+    if start:
+        if tiles.bright_blobs(game_img):
+            return _answer(n, "Game row not recognized (tiles touching or out of the zone?)",
+                           aruco_error_mm=error)
+        side = "center"
+        place_table = np.float64(calibration.robot_to_table(config.GAME_START_ROBOT_MM))
+    else:
+        placement, message = game_side.lado_del_juego(game, n, view)
+        if placement is None:
+            return _answer(n, message, aruco_error_mm=error)
+        side, place_table = placement.side, placement.place_table
+        n_dir_place, end = placement.n_dir, placement.end
+    if debug is not None:
+        debug["place_table"] = place_table
 
-            if left_matches or right_matches:
-                if left_matches and right_matches:
-                    side = _choose_side(left, right)
-                else:
-                    side = "left" if left_matches else "right"
-                selected_game_tile = left if side == "left" else right
-                selected_game_values = left_values if side == "left" else right_values
-                game_report = {
-                    "found": True,
-                    "side": side,
-                    "robot_side": "right" if side == "left" else "left",
-                    "values": list(selected_game_values),
-                    "location": _location(selected_game_tile, homography),
-                }
-                message = None
+    # --- 2. Pool ---
+    candidates = []
+    for tile in pool:
+        if n in tile.values:
+            center = calibration.zone_px_to_table(tile.center_px, view, config.POOL_ZONE_ROBOT_MM)
+            x, y = calibration.table_to_robot(center)
+            candidates.append((math.hypot(x, y), center, tile))
+    if candidates and not any(calibration.reachable(c[0]) for c in candidates):
+        return _answer(n, f"The tiles with number {n} in the pool are out of the robot's reach",
+                       side=side, aruco_error_mm=error)
+    candidates = [c for c in candidates if calibration.reachable(c[0])]
+    if not candidates:
+        place = None if start else _robot_pose(place_table, n_dir_place)
+        return _answer(n, f"No tile with number {n} in the pool", side=side, place=place,
+                       aruco_error_mm=error)
+    # la más cercana con espacio para la pinza (across primero, si no along)
+    room = gripper.Clearance(frame, view)
+    chosen = None
+    x0, y0, _, _ = calibration.zone_table(config.POOL_ZONE_ROBOT_MM)
+    k = config.WARP_PX_PER_MM
+    for _, center, tile in sorted(candidates, key=lambda c: c[0]):
+        # en el plano de la mesa, como la vista de espacio (sin corrección de altura)
+        box_table = np.float64(tile.box) / k + [x0, y0]
+        flat_center = np.float64(tile.center_px) / k + [x0, y0]
+        grasps = room.grasps(flat_center, np.float64(tile.axis), box_table)
+        if grasps:
+            chosen = (center, tile, grasps[0])
+            break
+    if chosen is None:
+        return _answer(n, f"No tile with number {n} in the pool has room for the gripper",
+                       side=side, aruco_error_mm=error)
+    center, tile, grasp = chosen
+    axis = np.float64(tile.axis)                           # arriba → abajo
+    n_dir_pick = -axis if tile.values[0] == n else axis    # mitad A (arriba) con n → apunta arriba
+    pick = {**_robot_pose(center, n_dir_pick), "grasp": grasp.kind, "open_mm": grasp.open_mm}
+    if start:  # cualquier sentido sirve: el que menos gira la muñeca
+        poses = [_robot_pose(place_table, d) for d in ((1.0, 0.0), (-1.0, 0.0))]
+        place = min(poses, key=lambda p: abs(math.remainder(p["yaw"] - pick["yaw"], math.tau)))
+    else:
+        if grasp.kind == "along":  # un dedo entra entre la ficha nueva y el extremo
+            place_table = game_side.place_next_to(end, -n_dir_place, config.FINGER_PAD_MM[0] + 3.0)
+        place = _robot_pose(place_table, n_dir_place)
+    short_mm, long_mm = config.DOMINO_SIZE_MM
+    held = short_mm if grasp.kind == "across" else long_mm
+    # across: los dedos abren lejos de la fila; along: abrir poco
+    place["release_mm"] = float(round(min(grasp.open_mm, held + (16.0 if grasp.kind == "across" else 4.0)), 1))
+    if debug is not None:
+        debug["chosen"] = tile
 
-        # El pool se busca aunque n no esté en el juego
-        matching_pool = []
-        for detected in pool_tiles:
-            values = _read_values(detected.tile)
-            if n in values:
-                robot_xyz = calibration.table_to_robot(detected.center_table_mm)
-                distance = math.hypot(robot_xyz[0], robot_xyz[1])
-                matching_pool.append((distance, detected, values))
+    return _answer(n, None, found=True, tile=list(tile.values), side=side, pick=pick,
+                   place=place, aruco_error_mm=error)
 
-        if not matching_pool:
-            if message is None:
-                message = {"text": f"No tile with number {n} found in the pool", "origin": "pool"}
-            return {"number": n, "game": game_report, "pool": _empty_pool(False), "message": message}
 
-        _, selected_pool_tile, pool_values = min(matching_pool, key=lambda item: item[0])
-        n_position = pips.n_position(
-            pool_values[0],
-            pool_values[1],
-            n,
-            selected_pool_tile.tile.angle_deg,
-        )
-        if n_position is None:
-            raise RuntimeError("La ficha seleccionada no contiene el número buscado")
+def draw(debug: dict) -> np.ndarray:
+    """Vista del juego sobre la del pool con las fichas leídas (elegida y lugar en verde)."""
+    def annotate(img, found):
+        img = img.copy()
+        for t in found:
+            color = (0, 255, 0) if t is debug.get("chosen") else (0, 140, 255)
+            cv2.polylines(img, [np.int32(t.box)], True, color, 2)
+            x, y = np.int32(t.box.min(axis=0))
+            cv2.putText(img, f"{t.values[0]}|{t.values[1]}", (x, max(y - 6, 12)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+        return img
 
-        gripper_yaw = pips.gripper_yaw_deg(selected_pool_tile.tile.angle_deg)
-        return {
-            "number": n,
-            "game": game_report,
-            "pool": {
-                "found": True,
-                "n_position": n_position,
-                "gripper_yaw_deg": float(gripper_yaw),
-                "values": list(pool_values),
-                "location": _location(selected_pool_tile, homography),
-            },
-            "message": message,
-        }
-    except calibration.CalibrationError as exc:
-        return _calibration_failure(n, exc)
+    game = annotate(debug["game_img"], debug["game"])
+    if "place_table" in debug:
+        x0, y0, _, _ = calibration.zone_table(config.GAME_ZONE_ROBOT_MM)
+        k = config.WARP_PX_PER_MM
+        px = (int((debug["place_table"][0] - x0) * k), int((debug["place_table"][1] - y0) * k))
+        cv2.drawMarker(game, px, (0, 255, 0), cv2.MARKER_CROSS, 40, 3)
+    pool = annotate(debug["pool_img"], debug["pool"])
+    width = max(game.shape[1], pool.shape[1])
+    padded = [cv2.copyMakeBorder(im, 0, 4, 0, width - im.shape[1], cv2.BORDER_CONSTANT)
+              for im in (game, pool)]
+    return np.vstack(padded)

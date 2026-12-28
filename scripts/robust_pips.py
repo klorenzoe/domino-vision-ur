@@ -1,8 +1,8 @@
-"""Prueba de robustez de read_half (P3).
+"""Prueba de robustez de la lectura de puntos (P3).
 
 Toma las mitades etiquetadas en data/labels.json, les aplica alteraciones que
 podrían pasar en la realidad (más o menos luz, ruido, sombra, desenfoque, otro
-tamaño, giro de 180°) y comprueba si read_half sigue contando bien.
+tamaño, giro de 180°) y comprueba si pips.count_pips sigue contando bien.
 
 Las alteraciones se hacen sobre cada recorte, no sobre la foto completa, para
 medir SOLO la lectura de puntos y no el trabajo de las demás partes.
@@ -14,12 +14,13 @@ Uso:
 """
 import argparse
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from scripts.eval_pips import ARCHIVO_ETIQUETAS, guardar_evidencia
-from src import calibration, pips, tiles
+from scripts.eval_pips import ARCHIVO_ETIQUETAS, guardar_evidencia, leer_mitades_etiquetadas
+from src import pips, tiles
 
 CARPETA_EVIDENCIA = "output/debug_pips_robust"
 
@@ -155,13 +156,9 @@ def cargar_mitades_etiquetadas():
     for ruta_imagen, fichas_etiquetadas in etiquetas.items():
         if ruta_imagen.startswith("_"):
             continue  # es una nota, no una imagen
-        rectificada = calibration.rectify(cv2.imread(ruta_imagen))[0]
-        fichas = tiles.detect_tiles(rectificada)
-        for numero, valores_reales in fichas_etiquetadas.items():
-            ficha = fichas[int(numero)]
-            for nombre_mitad, mitad in zip("ab", ficha.halves):
-                nombre = f"tile_{int(numero):02d}_half{nombre_mitad.upper()}"
-                mitades.append((nombre, mitad, valores_reales[nombre_mitad]))
+        for nombre, vista, caja, pista, valores_reales in leer_mitades_etiquetadas(ruta_imagen, fichas_etiquetadas):
+            for nombre_mitad, mitad, real in zip("AB", tiles.tile_halves(vista, caja, pista), valores_reales):
+                mitades.append((f"{Path(ruta_imagen).stem}_{nombre}_half{nombre_mitad}", mitad, real))
     return mitades
 
 
@@ -171,7 +168,7 @@ def probar_alteracion(nombre_alteracion, alterar, mitades, guardar):
     fallos = []
     for nombre, mitad, real in mitades:
         mitad_alterada = alterar(mitad)
-        leido, _ = pips.read_half(mitad_alterada)
+        leido = pips.count_pips(mitad_alterada)
         if leido == real:
             correctas += 1
             continue

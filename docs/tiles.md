@@ -1,94 +1,63 @@
 # Segmentación de fichas (P2)
 
-Encuentra las fichas en la vista cenital de la mesa y entrega, de cada una, un recorte enderezado y sus dos mitades para que P3 cuente los puntos. Código: [`src/tiles.py`](../src/tiles.py).
+Encuentra las fichas en la vista cenital de una zona (juego o pool), separa las que están pegadas y las endereza para que P3 ([pips.md](pips.md)) cuente los puntos de cada mitad. Código: [`src/tiles.py`](../src/tiles.py).
 
 ## TL;DR
 
 ```bash
-# desde la raíz del repo (necesita opencv-python y numpy)
-python scripts/debug_tiles.py
-# → output/debug_contours.png (contornos sobre la rectificada)
-# → output/debug_crops/tile_NN.png, tile_NN_halfA.png, tile_NN_halfB.png
+# desde la raíz del repo
+python -m scripts.debug_tiles --image assets/testlab1.jpg
+# → output/debug_game_contours.png y output/debug_pool_contours.png (cajas y valores leídos)
+# → output/debug_<zona>_binary.png y _mask.png (máscara antes y después de la morfología)
+# → output/debug_crops/<zona>_NN_halfA.png y _halfB.png
 ```
 
 ```python
 import cv2
-from src import calibration, tiles
+from src import calibration, config, tiles
 
-rect  = calibration.rectify(cv2.imread("assets/scene.png"))[0]   # devuelve (imagen, H): usar [0]
-found = tiles.detect_tiles(rect)                                  # list[Tile]
-for t in found:
-    t.crop, t.halves        # recorte 80x40 y (mitad A, mitad B)
+frame = cv2.imread("assets/testlab1.jpg")
+view = calibration.locate_table(frame)                                    # P1: ArUco → mesa
+img = calibration.warp_zone(frame, view, config.GAME_ZONE_ROBOT_MM)       # vista cenital, 3 px/mm
+for t in tiles.detect(img, tiles.RIGHT):                                  # list[Tile]
+    print(t.values, t.center_px, t.ok)
 ```
 
-Si Python no encuentra el paquete `src`, ejecutar con `PYTHONPATH=.`.
+## La imagen que usa `tiles.py`
 
-## De `scene.png` a la imagen que usa `tiles.py`
-
-`assets/scene.png` es la foto de la cámara (1920x1080). `tiles.py` no trabaja sobre ella, sino sobre la vista cenital que devuelve `calibration.rectify()` (ver [calibración](calibration.md)):
-
-1. Corrige la distorsión de la lente con `config/camera-1920x1080.yaml`.
-2. Detecta los 3 ArUco (`DICT_4X4_50`, ids 0-2) y calcula la pose de la mesa. De ahí sale la homografía `H` al plano de la cara superior de las fichas (`RECTIFY_HEIGHT_MM`, el grosor de la ficha: 9 mm), para que las fichas midan igual en toda la imagen.
-3. Remapea a 1448x990 px (mesa de 680x465 mm a 2.13 px/mm).
-
-En esa imagen una ficha mide unos 51x103 px (24.1x48.5 mm), y `x_mm = x_px / 2.13`.
+`tiles.py` no trabaja sobre la foto de la cámara ni sobre una vista de toda la mesa, sino sobre la vista cenital de **una zona** (`calibration.warp_zone`, ver [calibración](calibration.md)): 1 mm = `WARP_PX_PER_MM` px (3). La zona solo tiene mesa oscura y fichas, así que Otsu separa bien; con toda la mesa, los papeles blancos de los ArUco entraban al umbral y salían falsos positivos. Una ficha mide ~72x145 px y las dos zonas se leen por separado: `tiles.RIGHT` en el juego (A = mitad izquierda) y `tiles.DOWN` en el pool (A = mitad de arriba, la más cercana al robot).
 
 ## Qué devuelve
 
-`detect_tiles(img, safe_zone=None, use_calibration_zones=True) -> list[Tile]`. Sin `safe_zone` usa `calibration.zones_px()["safe"]`.
+`detect(view_img, hint) -> list[Tile]`
 
 | Campo de `Tile` | Contenido |
 |---|---|
-| `contour` | contorno detectado (en una cadena, el de la cadena entera) |
-| `center_px` | centro en la imagen rectificada |
-| `angle_deg` | ángulo del eje largo, [0, 180) |
-| `size_px` | `(lado_corto, lado_largo)` |
-| `crop` | ficha enderezada, 80x40 px, largo en horizontal |
-| `halves` | `(mitad_A, mitad_B)`, cortadas por la línea divisoria |
-| `reliable` | `True` en el pool; `False` en la cadena (pendiente de validar, que P4 la trate con cautela) |
+| `center_px` | centro de la cara superior (en la barra central), px de la vista |
+| `axis` | eje largo unitario, de A a B (sigue la pista `hint`) |
+| `box` | 4 esquinas, px de la vista |
+| `values` | `(A, B)`: puntos de cada mitad |
+| `ok` | `False` si una mitad muestra más de 6 puntos (lectura dudosa: logic.py la descarta) |
 
-Mitad A/B depende del sentido del recorte, no del orden de la ficha. En la cadena el recorte puede salir girado 180° (el ángulo del eje es ~177°).
+Otras funciones: `tile_from_box(view_img, box, hint)` lee una ficha a partir de su caja (lo usa el detector YOLO, que solo aporta cajas), `tile_halves(...)` devuelve las dos mitades enderezadas, `masks(view_img)` las máscaras de depuración y `bright_blobs(view_img)` cuenta manchas claras (para distinguir "juego vacío" de "fila no reconocida").
 
 ## Cómo funciona
 
-1. **Preprocesado**: gris, CLAHE y Otsu (fichas marfil sobre mesa oscura).
-2. **Morfología**: cierre (rellena la línea del centro y los puntos) y apertura (quita ruido).
-3. **Contornos**: se filtran por área, solidez y proporción; se descartan los ArUco y lo que cae fuera de la zona segura.
-4. **Clasificación por proporción largo/corto**:
+1. **Máscara**: gris, desenfoque y Otsu (fichas marfil sobre mesa oscura). La máscara cruda conserva la costura oscura entre fichas.
+2. **Morfología**: cierre (rellena la línea del centro y los puntos) y apertura (quita ruido) → contornos.
+3. **Una ficha o una fila**: `minAreaRect` del contorno; si mide una ficha, o `n` fichas punta con punta (cada parte se reajusta sobre la máscara), se aceptan. Se toleran lados cortos hasta 40 % más anchos: la cara lateral de una ficha tumbada se ve.
+4. **Fichas pegadas** (no es una ficha ni una fila), en cascada:
+   - **costura**: en la máscara cruda (antes del cierre) cada ficha es su propia componente;
+   - **esquina interior**: dos fichas en L o T se cortan desde la esquina cóncava siguiendo uno de sus bordes;
+   - **watershed**: desde el núcleo de cada ficha (transformada de distancia).
+5. **Lectura**: cada caja se endereza, se ubica la barra central (fila más oscura) y se entregan las dos mitades a P3.
 
-| Caso | Condición | Cómo se separa |
-|---|---|---|
-| Ficha suelta | 1.4 a 3.2 | directa |
-| Par pegado | 3.2 a 4.5 | reparto uniforme |
-| Cadena | mayor de 4.5 | por las juntas (abajo) |
-| Dos del pool que se tocan | proporción baja y área de ~2 fichas | erosión progresiva; si no las separa, no inventa fichas |
+## Pruebas
 
-5. **Recorte y mitades**: cada ficha se endereza a 80x40 px y se parte por la línea divisoria, la columna oscura y uniforme en la franja 40-60 % del ancho.
-
-### Cadena
-
-Las juntas entre fichas y la línea del centro de cada ficha se parecen mucho en el perfil de brillo, y por eso fallaron los métodos que partían la cadena en trozos iguales o buscaban todos los valles. Ahora:
-
-1. Se endereza la cadena como una tira horizontal.
-2. Se calcula el perfil de brillo por columna (percentil 85). Las juntas son sus mínimos: ahí se ve el fondo oscuro entre fichas.
-3. Se estima el largo de ficha en esa imagen por autocorrelación del perfil (nominal: 103 px), así que tolera que la escala de la rectificada no sea exacta.
-4. Se recorre de izquierda a derecha: cada junta se busca un largo de ficha después de la anterior, lo que sigue la curvatura y la perspectiva de la cadena y evita la línea del centro. Se para cuando queda menos de 1.4 largos de ficha.
-5. El número de fichas sale de ese recorrido: no está fijo en 10.
-
-## Resultados
-
-Sobre `assets/scene.png`: 20 fichas, 10 en el pool y 10 en la cadena.
-
-| Zona | Línea divisoria (% del ancho del recorte, ideal ~50) |
-|---|---|
-| Cadena | 49-51 % |
-| Pool | 40-46 %: las mitades salen completas, pero la línea queda algo a la izquierda del centro |
-
-Prueba de recuento, borrando fichas de la imagen real: cadena de 1 a 10 fichas (desde la derecha, desde la izquierda y dejando las del centro), escala x0.85 a x1.15 y giro de -12° a 20°. El número de fichas fue correcto en 66 de 66 casos y las divisiones quedaron entre 46 y 54 %.
+`tests/test_logic.py` lee las fichas de las fotos de `assets/` (`testlab1.jpg`: fila de 7 y pool de 3; `20261211-171954-n5.jpg`: pool de 4; `lab-2026-12-10.jpg`: dos fichas en L pegadas) y `tests/test_edge_cases.py` cubre bloques que no son fichas.
 
 ## Límites conocidos
 
-- Solo se probaron cadenas únicas, rectas o ligeramente curvas. Una cadena con un giro de 90° (dos tramos) no está cubierta.
-- Las pruebas borran fichas de una misma imagen; no son fotos con menos fichas reales.
-- `calibration.rectify()` sobre esta escena avisa de un error de reproyección ArUco de 18.6 px (máximo 3.0). Es de calibración (P1) y la segmentación no depende de ello para esta imagen, pero conviene revisar `ARUCO_TABLE_MM` y `ARUCO_SIZE_MM`.
-- En el pool la línea divisoria queda al 40-46 % en vez de al 50 %.
+- Una fila de juego con un giro de 90° (dos tramos) no está cubierta.
+- Las fotos de prueba son pocas; faltan otras luces y otros acomodos.
+- Los resultados de la versión anterior (cadena por perfil de brillo, 66/66 casos de recuento) se midieron sobre `scene.png`, una escena de otro montaje que ya no está en el repo; no son comparables con los de ahora.

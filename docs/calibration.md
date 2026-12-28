@@ -5,7 +5,7 @@
 Dos calibraciones distintas:
 
 - **Lente**: quita el efecto ojo de pez (las rectas salen curvas). Se hace una vez con un tablero de ajedrez.
-- **Mesa**: con los ArUco se pasa de píxeles a mm de la mesa y de ahí a coordenadas del robot. Se recalcula sola en cada foto.
+- **Mesa**: con los ArUco se pasa de píxeles a mm de la mesa y de ahí a coordenadas del robot (`calibration.locate_table`). Se recalcula sola en cada foto. Los ArUco se detectan en la foto original y solo se corrigen los puntos con la lente: la imagen entera nunca se corrige (estira los bordes y ahí los ArUco dejan de detectarse).
 
 ## TL;DR
 
@@ -28,7 +28,7 @@ python -m scripts.suggest_warp_scale captures/arucos/01.png
 3. **Lente.** Imprimir [el tablero](print/chessboard-8x6-25mm-a4.pdf) al 100 % (9x7 cuadros = 8x6 esquinas internas, cuadros de 25 mm) y pegarlo plano en algo rígido. `python -m scripts.calibrate_camera`, como el `camera_calibration` de ROS: mover el tablero por toda la imagen (bordes, cerca, lejos, inclinado) hasta llenar las barras X, Y, Size y Skew; ahí calibra solo y muestra la imagen sin distorsión, `s` guarda `config/camera-1920x1080.yaml`. Las muestras quedan en `captures/chessboard/<fecha>/` para recalibrar sin cámara pasando esa carpeta al script.
 4. **Escena.** En el preview, `a` con las fichas puestas.
 5. **Revisar.** `draw_zones`: las zonas caen donde van las fichas. `suggest_warp_scale` → `WARP_PX_PER_MM`.
-6. **Robot** (hecho). Freedrive a los ArUco → `ARUCO_ROBOT_MM` y `DOMINO_GRIP_Z_MM`.
+6. **Robot.** Puntas de los dedos sobre el centro de cada ArUco (`robot/moves/where.py`), corrigiendo la inclinación de la herramienta → `ARUCO_ROBOT_MM` (medido el 2026-12-10, 206). Si el error ArUco (`aruco_error_mm` en la respuesta) pasa de ~5 mm, repetir con el tablero también en las esquinas.
 
 ## Cuándo repetir
 

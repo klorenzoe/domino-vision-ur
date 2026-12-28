@@ -1,62 +1,50 @@
-"""Pruebas del lado del juego (P3), sobre la cadena real de assets/scene.png.
+"""Pruebas del lado del juego (P3), sobre la fila real de assets/testlab1.jpg.
 
-En esa escena (comprobado mirando la imagen):
-  - el extremo izquierdo es la ficha #09 y su mitad exterior (izquierda) tiene 5,
-  - el extremo derecho es la ficha #00 y su mitad exterior (derecha) tiene 3,
-  - el 4 está en las mitades interiores de esos dos extremos: no cuenta.
+La fila de juego de esa escena, de izquierda a derecha (comprobado mirando la imagen):
+  3|3  6|2  3|5  1|2  1|3  4|3  5|4
+  - el extremo izquierdo es la doble 3|3 y su mitad exterior (izquierda) tiene 3,
+  - el extremo derecho es 5|4 y su mitad exterior (derecha) tiene 4, pero el lugar donde iría la
+    ficha nueva queda fuera del alcance del robot,
+  - el 5 está en la mitad interior del extremo derecho: no cuenta.
 
 Uso:
     python -m scripts.test_game_side
 """
 import cv2
 
-from src import calibration, game_side, tiles
+from src import calibration, config, game_side, tiles
 
 
 def main():
-    rectificada = calibration.rectify(cv2.imread("assets/scene.png"))[0]
-    todas = tiles.detect_tiles(rectificada)
-    # La cadena son las fichas con reliable=False (P4 usará las zonas para esto).
-    cadena = [ficha for ficha in todas if not ficha.reliable]
-    assert len(cadena) == 10
+    frame = cv2.imread("assets/testlab1.jpg")
+    tabla = calibration.locate_table(frame)
+    fila = tiles.detect(calibration.warp_zone(frame, tabla, config.GAME_ZONE_ROBOT_MM), tiles.RIGHT)
+    assert len(fila) == 7
 
-    # (n buscado, lado esperado, valores esperados izquierda → derecha)
+    # (n buscado, lado esperado, motivo esperado)
     casos = [
-        (5, "left", [5, 4]),
-        (3, "right", [4, 3]),
-        (4, None, None),   # solo está en el interior
-        (0, None, None),   # no está en la cadena
-        (6, None, None),   # está en fichas del medio, que no cuentan
+        (3, "left", None),
+        (4, None, "Number 4 is at an end of the game the robot cannot reach"),
+        (5, None, "Number 5 not found at the ends of the game"),   # solo está en el interior
+        (0, None, "Number 0 not found at the ends of the game"),   # no está en la fila
+        (6, None, "Number 6 not found at the ends of the game"),   # está en fichas del medio, que no cuentan
     ]
-    for n, lado_esperado, valores_esperados in casos:
-        resultado = game_side.lado_del_juego(cadena, n)
-        assert resultado["side"] == lado_esperado, f"n={n}: lado {resultado['side']}"
-        assert resultado["values"] == valores_esperados, f"n={n}: valores {resultado['values']}"
-        if lado_esperado is not None:
-            assert resultado["robot_side"] != lado_esperado
-            assert resultado["reliable"] is False
-            assert 0.0 <= resultado["confidence"] <= 1.0
-            print(f"n={n}: {resultado['side']:5s} valores={resultado['values']} "
-                  f"angulo={resultado['angle_deg']:.1f} confianza={resultado['confidence']:.2f}")
+    for n, lado_esperado, motivo_esperado in casos:
+        lugar, motivo = game_side.lado_del_juego(fila, n, tabla)
+        assert (lugar.side if lugar else None) == lado_esperado, f"n={n}: lado {lugar and lugar.side}"
+        assert motivo == motivo_esperado, f"n={n}: {motivo}"
+        if lugar:
+            assert calibration.reachable(lugar.distance_mm)
+            print(f"n={n}: {lugar.side:5s} lugar={lugar.place_table.round(1)} a {lugar.distance_mm:.0f} mm de la base")
         else:
-            print(f"n={n}: no está en los extremos")
+            print(f"n={n}: {motivo}")
 
     # Con una sola ficha en el juego, esa ficha es los dos extremos a la vez.
-    # La ficha #09 vale 5 (izquierda) y 4 (derecha).
-    ficha_09 = [cadena[9]]
-    assert game_side.lado_del_juego(ficha_09, 5)["side"] == "left"
-    assert game_side.lado_del_juego(ficha_09, 4)["side"] == "right"
+    # La última ficha de la fila vale 5 (izquierda) y 4 (derecha).
+    sola = [max(fila, key=lambda t: t.center_px[0])]
+    assert game_side.lado_del_juego(sola, 5, tabla)[0].side == "left"
+    assert game_side.lado_del_juego(sola, 4, tabla)[1].endswith("cannot reach")
     print("ficha sola: OK")
-
-    # Si el mismo número está en los dos extremos, gana la izquierda (decisión #16).
-    # La ficha #08 es doble (3|3): el 3 está a la izquierda y a la derecha.
-    ficha_08 = [cadena[8]]
-    assert game_side.lado_del_juego(ficha_08, 3)["side"] == "left"
-    print("mismo número en los dos extremos -> left: OK")
-
-    # Lista vacía: no hay juego.
-    assert game_side.lado_del_juego([], 4)["side"] is None
-    print("lista vacía: OK")
 
 
 if __name__ == "__main__":

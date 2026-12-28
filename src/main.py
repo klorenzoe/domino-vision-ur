@@ -1,12 +1,11 @@
-"""CLI: procesa una imagen con visión clásica o YOLO e incluye los centros ArUco."""
+"""CLI: procesa una imagen con visión clásica o YOLO y muestra la respuesta del contrato."""
 import argparse
 import json
 from pathlib import Path
 
 import cv2
 
-from src import calibration
-from src.logic import run
+from src.logic import draw, run
 
 
 def main() -> None:
@@ -31,6 +30,7 @@ def main() -> None:
     )
     parser.add_argument("--conf", type=float, default=0.25, help="confianza mínima YOLO")
     parser.add_argument("--imgsz", type=int, default=960, help="tamaño de inferencia YOLO")
+    parser.add_argument("--debug", help="guarda aquí las vistas del juego y del pool con las fichas leídas")
     args = parser.parse_args()
 
     frame = cv2.imread(args.image)
@@ -44,10 +44,11 @@ def main() -> None:
     else:
         vision = "classic"
 
+    debug = {} if args.debug else None
     if vision == "classic":
         if args.weights is not None:
             parser.error("--weights solo se usa con --vision nn")
-        report = run(frame, args.number)
+        report = run(frame, args.number, debug=debug)
     else:
         if args.weights is None:
             parser.error("--weights es obligatorio con --vision nn")
@@ -56,10 +57,12 @@ def main() -> None:
         from src.neural_tiles import YoloTileDetector
 
         detector = YoloTileDetector(args.weights, conf=args.conf, imgsz=args.imgsz)
-        report = run(frame, args.number, tile_detector=detector)
+        report = run(frame, args.number, tile_detector=detector, debug=debug)
 
-    report["arucos"] = calibration.marker_centers_px(frame)
     print(json.dumps(report, indent=2))
+    if args.debug and "game_img" in debug:
+        Path(args.debug).parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(args.debug, draw(debug))
 
 
 if __name__ == "__main__":
