@@ -1,27 +1,22 @@
 """Constantes del proyecto. Cómo medir cada una: docs/config.md.
 
-Marcos: imagen (px) · mesa (mm, origen arriba-izq, x der, y abajo; arriba = robot) · robot (mm, base UR).
+Marcos: imagen (px) · robot (mm, base UR3e: "world" = "base_link") · mesa (el robot reflejado en x,
+(-x, y), para que se vea como la imagen; solo se usa dentro de calibration.py).
 """
 
 ARUCO_DICT = "DICT_4X4_50"
 ARUCO_SIZE_MM = 80.0
 
-# Centros en robot (ROS = pendant con x, y invertidos), con freedrive. El 3 no se alcanza y no se usa
+# Centros en robot (x, y), medidos con freedrive y corregidos por la inclinación de la herramienta
+# (tile-vision, 2026-12-10). El z es de la medición anterior. El 3 no se alcanza y no se usa
 ARUCO_ROBOT_MM: dict[int, tuple[float, float, float]] = {
-    0: (75.95, 145.09, -173.45),
-    1: (-499.65, 147.33, -174.00),
-    2: (52.64, 529.62, -174.91),
-}
-
-# Centros en mesa, sacados de ARUCO_ROBOT_MM. ArUco pegados derechos (se usan sus esquinas)
-ARUCO_TABLE_MM: dict[int, tuple[float, float]] = {
-    0: (40.0, 40.0),
-    1: (615.6, 40.0),
-    2: (64.8, 424.4),
+    0: (33.1, 149.3, -173.45),
+    1: (-501.8, 157.6, -174.00),
+    2: (35.3, 444.1, -174.91),
 }
 
 MIN_ARUCO_VISIBLE = 2
-MAX_REPROJECTION_ERROR_PX = 3.0  # aviso si se supera
+STALE_FRAMES = 5  # cuadros viejos del buffer que se descartan antes de la foto
 
 CAMERA_NAME = "HD USB Camera"  # nombre (o parte) de la cámara del lab; si no está, se abre la primera
 
@@ -49,26 +44,31 @@ CHESSBOARD_SQUARE_MM = 25.0
 CAMERA_CALIBRATION_FILE = f"config/camera-{CAMERA_RESOLUTION[0]}x{CAMERA_RESOLUTION[1]}.yaml"
 OST_CALIBRATION_FILE = "config/ost.yaml"  # la de ROS a 640x480: solo referencia
 
-TABLE_SIZE_MM = (680.0, 465.0)  # (width, height) de la imagen rectificada
-WARP_PX_PER_MM = 2.13
-DOMINO_SIZE_MM = (24.1, 48.5)  # (width, height), ficha parada
+WARP_PX_PER_MM = 3.0  # resolución de la vista cenital de cada zona
+DOMINO_SIZE_MM = (24.1, 48.5)  # (corto, largo), ficha parada
 DOMINO_THICKNESS_MM = 9.0
 
-# rectify() endereza la cara de arriba de las fichas
-RECTIFY_HEIGHT_MM = (
-    DOMINO_THICKNESS_MM
-)
+# Zonas en el marco robot (mm): (x_min, y_min, x_max, y_max). Solo se buscan fichas aquí
+POOL_ZONE_ROBOT_MM = (-480.0, 90.0, -30.0, 290.0)   # fichas sueltas, verticales
+GAME_ZONE_ROBOT_MM = (-550.0, 290.0, 100.0, 380.0)  # fila del juego, horizontales (y > 380 toca los papeles ArUco)
 
-# agarre en z del robot: mesa + grosor / 2
-DOMINO_GRIP_Z_MM = -169.6
+# Espacio entre la ficha del extremo del juego y la ficha nueva al colocarla.
+# Se ajusta probando con el robot: si la ficha empuja la fila, subir; si queda hueco, bajar.
+PLACE_GAP_MM = 10.0
+# A la derecha de la cámara (x robot más negativo) el robot es menos preciso: desde
+# PLACE_GAP_FROM_X_MM la separación crece PLACE_GAP_GROWTH_MM cada 100 mm.
+PLACE_GAP_FROM_X_MM = -200.0
+PLACE_GAP_GROWTH_MM = 0.0  # 0 desde la recalibración del 2026-12-10
+GAME_START_ROBOT_MM = (-160.0, 320.0)  # primera ficha con el juego vacío
 
-# Espacio entre la ficha del extremo del juego y la ficha nueva al colocarla (place_robot_mm).
-# PROVISIONAL: se ajusta probando con el robot (empezar en 5 mm y bajar mientras no choque).
-PLACE_GAP_MM = 5.0
+# Distancia al eje de la base (mm) donde el robot puede agarrar y colocar con la herramienta hacia abajo.
+# Fichas o lugares fuera de este rango se descartan.
+REACH_MIN_MM = 220.0
+REACH_MAX_MM = 520.0
 
-# (x_min, y_min, x_max, y_max) en mm de mesa. El robot alcanza ~530 mm desde la base
-GAME_ZONE_MM = (35.0, 195.0, 635.0, 340.0)
-POOL_ZONE_MM = (135.0, 30.0, 540.0, 190.0)
-
-# Extremo de juego a priorizar si N aparece en ambos: "left", "right" o "most_space".
-GAME_SIDE_SELECTION = "most_space"
+# Pinza RG2: cuánto puede abrir sin tocar a las vecinas
+GRIPPER_OPEN_MM = 100.0       # máximo de la RG2
+FINGER_PAD_MM = (10.0, 25.0)  # huella de una punta: (en la dirección de cierre, transversal). Estimada
+OPEN_MARGIN_MM = 10.0         # apertura = ficha + esto a cada lado; más abierto solo mueve los dedos de más
+GRIP_MARGIN_MM = 2.0          # espacio libre extra alrededor de la ficha y de cada punta
+CLEARANCE_PX_PER_MM = 1.5     # resolución de la vista para buscar vecinas

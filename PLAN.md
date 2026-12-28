@@ -1,6 +1,8 @@
 # Proyecto Final de Visión – Buscador de números en dominó
 
-> Restricción: el sistema final usa **solo visión clásica** (OpenCV, NumPy, scikit-image, etc.). **Sin redes neuronales.** MediaPipe/YOLO/etc. solo se permiten en pruebas de concepto o como línea base de comparación.
+> Restricción: el sistema final usa **solo visión clásica** (OpenCV, NumPy). **Sin redes neuronales** en la ruta principal. YOLO solo existe como alternativa opcional de comparación (§7): `--vision nn` en el CLI y `--yolo` en el nodo, con el mismo contrato.
+>
+> El pipeline y el contrato son los de `tile-vision` de [domino-robot-system](https://github.com/JorgeAVargasC/domino-robot-system): un solo formato de respuesta para visión y robot ([contract/topics.md](contract/topics.md)).
 
 ---
 
@@ -22,31 +24,31 @@
 
 ## 2. Definición del problema
 
-**Entrada:** un número `N` (0–6).
+**Entrada:** un número `N` (0–6), en `/domino/request` (`Int8`).
 
-**Aplicación:** el resultado lo consume un **robot UR**, que usará la ubicación para actuar (ver "Contexto robot" abajo).
+**Aplicación:** el resultado lo consume el controlador de un **robot UR** (`/domino/report`), que lo usa para recoger y colocar la ficha (ver "Contexto robot" abajo).
 
 | Paso | Descripción | Salida |
 |------|-------------|--------|
-| 1 | Detectar fichas y leer sus dos mitades (valor 0–6 de cada una) | lista de fichas `(a, b, posición, orientación, zona)` |
-| 2 | En la **zona de juego**, revisar si `N` está en alguno de los **extremos** de la fila | sí/no |
-| 3 | Si sí → reportar **en qué lado** de la zona de juego está (`left` / `right`) y su ubicación exacta (px, mesa y **marco del robot**) | `side`, `robot_side`, coordenadas, `place_robot_mm` (dónde dejar la ficha nueva), `confidence` (ver §3) |
-| 4 | Si no → avisar *"el número N no se encuentra en la partida"* (`game.found = false`) y **seguir** con el pool | mensaje |
-| 5 | En el **pool**, buscar fichas que contengan `N` en cualquiera de sus mitades; si hay varias, quedarse con **la más cercana al robot** | una ficha o *"no se encuentra"* |
-| 6 | Para esa ficha, reportar su ubicación exacta (incluida en el marco del robot) y **si el `N` está arriba o abajo**, más su ángulo, para que el robot sepa **cuánto girar la pinza** (para agarrar) y **cuánto girar la ficha** (para colocarla en el juego con el `N` hacia la cadena) | `pool.n_position` (`up`/`down`), `pool.gripper_yaw_deg`, `pool.place_rotation_deg`, `pool.location` (incluye `angle_deg`), `pool.confidence` |
+| 1 | Detectar fichas en las zonas de juego y pool y leer sus dos mitades (valor 0–6 de cada una) | fichas `(A, B, posición, eje)` por zona |
+| 2 | **Juego vacío** → la ficha va a `GAME_START_ROBOT_MM` | `side: "center"` |
+| 3 | **Juego con fichas** → revisar si `N` está en la mitad **exterior** de alguno de los dos **extremos** de la fila; si está en los dos, gana el lugar más cercano al robot | `side` (`left` / `right`), lugar de la ficha nueva (`place`) |
+| 4 | Si no está (o el lugar queda fuera de alcance) → no hay movimiento: `found: false` y el motivo en `message`. El pool no se busca | mensaje |
+| 5 | En el **pool**, buscar fichas con `N` en cualquiera de sus mitades; se elige **la más cercana al robot** que sea alcanzable y tenga espacio para la pinza | una ficha o *"no se encuentra"* |
+| 6 | Para esa ficha, reportar dónde recogerla (`pick`: centro, `yaw` de la mitad con `N`, `grasp` `across`/`along`, apertura) y dónde dejarla (`place`: centro del hueco, `yaw` que debe tener la mitad con `N`, apertura al soltar) | `tile`, `pick`, `place` |
 
 ### Contexto robot (UR)
 
-El sistema alimenta a un **brazo UR** montado en el borde superior de la mesa (se ve arriba en la imagen). Por eso, además de detectar, el sistema debe entregar lo que el robot necesita para actuar:
+El sistema alimenta a un **brazo UR** montado en el borde superior de la mesa (se ve arriba en la imagen). Por eso, además de detectar, el sistema entrega lo que el robot necesita para actuar:
 
-- **Zona de juego:** en qué **lado** (`left` / `right`) está el número `N`, su posición y **dónde dejar la ficha nueva** (`place_robot_mm`). Solo importan las fichas de los dos extremos: las del medio ya están jugadas y se ignoran.
-- **Pool:** para la ficha elegida, si el `N` está **arriba** o **abajo**, el **ángulo de la ficha**, cuánto girar la pinza para agarrarla (`gripper_yaw_deg`) y cuánto girar la ficha para colocarla (`place_rotation_deg`, cerca de +90° o −90°).
-- **Coordenadas en el marco base del robot** (`center_robot_mm`), no solo de cámara.
-- **Alcance:** por ahora el proyecto es **solo de visión**. La comunicación con el UR (más adelante, un *topic* de ROS) queda fuera; visión solo produce el JSON del §3.
+- **Zona de juego:** `side` (`left` / `right` / `center`) y **dónde dejar la ficha nueva** (`place`). Solo importan las fichas de los dos extremos: las del medio ya están jugadas y se ignoran.
+- **Pool:** dónde recoger la ficha (`pick`) y con qué agarre y apertura de pinza, sin tocar a las vecinas (`src/gripper.py`).
+- **Marco base del robot:** `pick` y `place` van en m y rad en el marco `world` (= `base_link`). `z` no viaja: la altura de agarre es una constante del robot.
+- **Alcance:** la visión publica `/domino/report` por rosbridge (`scripts/domino_node.py`); mover el UR es del controlador del robot.
 
-> ⚠️ **Convención de ejes (crítico):** el robot está arriba de la imagen mirando hacia la mesa, así que su izquierda/derecha está **invertida** respecto a la de la cámara. Se define una sola convención y se documenta:
-> - `left/right` = **vista de la cámara** (como se ve en la imagen) por defecto; se reporta también `robot_side` con la convención del robot, para evitar errores.
-> - `up/down` (pool) = **arriba = lado más cercano al robot** (parte superior de la imagen rectificada), **abajo = lado más lejano**. Si la ficha está girada, se calcula con el vector del eje largo de la ficha, no con el eje de píxeles.
+> ⚠️ **Convención de ejes (crítico):** el robot está arriba de la imagen mirando hacia la mesa, así que su izquierda/derecha está **invertida** respecto a la de la cámara. Se define una sola convención:
+> - El marco **mesa** (interno de `calibration.py`) es el robot reflejado en x, `(-x, y)`, para que se vea como la imagen. `side` va **visto desde la cámara**.
+> - `A` es la mitad de arriba en el pool (**arriba = lado más cercano al robot**) y la izquierda en el juego. Si la ficha está girada, se usa el eje largo de la ficha, no el eje de píxeles.
 
 ### Decisiones tomadas por el equipo
 
@@ -54,145 +56,93 @@ El sistema alimenta a un **brazo UR** montado en el borde superior de la mesa (s
 |---|------|----------|
 | 1 | Extremos | Solo los 2 extremos de la fila: mitad izquierda de la ficha más a la izquierda y mitad derecha de la ficha más a la derecha. |
 | 2 | Coincidencia en pool | Una ficha coincide si **cualquiera** de sus dos mitades vale `N`. |
-| 3 | Fichas dobles (ej. 4\|4) | Se reporta siempre `n_position = "up"` (respuesta binaria). |
+| 3 | Fichas dobles (ej. 4\|4) | Una doble con `N` cuenta como la mitad de arriba: `pick.yaw` apunta arriba. |
 | 4 | Varias coincidencias en pool | Se reporta **solo una**: la más cercana al robot. |
-| 5 | `N` no está en el juego | `game.found = false` y `message` lo avisa, pero el pool se busca igual. |
-| 6 | Izquierda/derecha | Se reportan ambas convenciones: `side` (cámara) y `robot_side`. |
+| 5 | `N` no está en el juego | No hay movimiento: `found: false` y `message` lo avisa. El pool no se busca (como en el repo del robot; el contrato no tiene dónde dejar la ficha). |
+| 6 | Izquierda/derecha | `side` va visto desde la cámara (`left`, `right` o `center` con el juego vacío). |
 | 7 | Arriba/abajo (pool) | Arriba = lado más cercano al robot; abajo = más lejano. |
-| 8 | Giro de pinza | `gripper_yaw_deg` normalizado a [-90°, 90°]. |
-| 9 | Ubicación exacta | Píxeles, mm en el plano de la mesa y XYZ en el marco del robot. **No** se entrega XYZ en marco de cámara. |
-| 10 | Altura Z | Constante medida a mano (altura de mesa + mitad del grosor de la ficha). |
+| 8 | Giro de pinza | `pick.yaw` = dirección de la mitad con `N`, rad en [−π, π) (la pinza es simétrica: se elige `across` o `along` según el espacio libre). |
+| 9 | Ubicación exacta | `pick` y `place` en m, marco `world` del robot. **No** se entrega XYZ en marco de cámara ni píxeles. |
+| 10 | Altura Z | No viaja en el contrato: la altura de agarre es una constante del robot (`robot/core/poses.py`). |
 | 11 | Calibración mesa→robot | **Automática**: al inicio y de forma continua, usando los ArUco; se reajusta sola si la cámara se mueve. |
 | 12 | Captura | Robot en pose "home" fuera de vista; solo se procesa con el robot quieto. |
-| 13 | Comunicación con UR | Fuera del alcance por ahora; más adelante, un topic (ROS). |
+| 13 | Comunicación con UR | `/domino/request` y `/domino/report` por rosbridge (`scripts/domino_node.py`); contrato en `contract/topics.md`. |
 | 14 | Zonas juego/pool | Dos regiones fijas en coordenadas de la mesa; cada ficha se asigna por su centro. |
 | 15 | "Tiempo real" | **Una captura por consulta**: llega `N`, se toma un frame y se responde en ≲ 2 s. No hay video continuo. |
-| 16 | `N` en los dos extremos del juego | Se reporta `left` (izquierda por defecto). |
+| 16 | `N` en los dos extremos del juego | Gana el lugar más cercano al robot (antes: `left` por defecto). |
 | 17 | Solo importan los extremos del juego | Las demás fichas de la cadena se ignoran: ya están jugadas y no afectan la respuesta. |
-| 18 | Giro de colocación | `pool.place_rotation_deg`: **valor real** (cerca de ±90°, incluye la inclinación de la ficha y de la cadena), en [−180°, 180°). Positivo = sentido horario visto desde la cámara. Fórmula en §3. |
-| 19 | Lugar de colocación | `game.place_robot_mm`: centro del hueco donde va la ficha nueva = centro de la ficha del extremo + (largo de ficha + holgura) hacia afuera, siguiendo el eje de la cadena. La holgura (`PLACE_GAP_MM` en `src/config.py`) es **provisional (5 mm)**: se ajusta probando con el robot. Lo calcula **P4**. |
-| 20 | Confianza | `confidence` (0 a 1) en cada bloque: el mínimo de las confianzas de lectura de las mitades de la ficha reportada. |
-| 21 | Marco de los ángulos | `gripper_yaw_deg` y `place_rotation_deg` van en el marco de la **mesa**. La conversión al robot es `calibration.table_angle_to_robot_deg` (la mesa es un espejo del robot: el signo puede invertirse). Falta verificarlo con el robot. |
+| 18 | Giro de colocación | `place.yaw`: dirección que debe tener la mitad con `N` al soltar la ficha (hacia la fila), rad en [−π, π), en el marco del robot. |
+| 19 | Lugar de colocación | `place.x`, `place.y`: centro del hueco donde va la ficha nueva = centro de la ficha del extremo + (largo de ficha + holgura) hacia afuera, siguiendo el eje de la fila. La holgura (`PLACE_GAP_MM`, 10 mm; crece a la derecha de la cámara con `PLACE_GAP_GROWTH_MM`) se ajusta probando con el robot. Con el agarre `along`, la holgura sube para que entre un dedo. Lo calcula `game_side` (P3). |
+| 20 | Alcance y pinza | Solo se eligen fichas y lugares entre `REACH_MIN_MM` y `REACH_MAX_MM` de la base, y con espacio libre para los dedos de la RG2 (`src/gripper.py`). |
+| 21 | Marco de los ángulos | Los `yaw` van en rad en el marco del **robot** (`calibration.table_angle_to_robot`: la mesa es un espejo del robot en x). Falta verificarlos con el robot. |
 
 ## 3. Formato de salida (contrato)
 
+El contrato es el de `/domino/report` del repo del robot; el detalle de cada campo y la lista de mensajes están en [contract/topics.md](contract/topics.md) (copia). Ejemplo (juego vacío, número 5, foto `assets/20261211-171954-n5.jpg`):
+
 ```json
 {
-  "number": 4,
-  "arucos": [
-    {"id": 0, "center_px": [412.5, 308.2]},
-    {"id": 1, "center_px": [1502.1, 290.7]}
-  ],
-  "game": {
-    "found": true,
-    "side": "right",
-    "robot_side": "left",
-    "values": [6, 4],
-    "place_robot_mm": [-349.3, 294.8, -169.6],
-    "confidence": 0.98,
-    "location": {
-      "center_px": [1010, 830],
-      "center_table_mm": [412.3, 188.0],
-      "center_robot_mm": [-295.8, 294.5, -169.6],
-      "angle_deg": 0.8
-    }
-  },
-  "pool": {
-    "found": true,
-    "n_position": "up",
-    "gripper_yaw_deg": 2.0,
-    "place_rotation_deg": -91.2,
-    "values": [4, 2],
-    "confidence": 0.95,
-    "location": {
-      "center_px": [1190, 450],
-      "center_table_mm": [305.0, 90.5],
-      "center_robot_mm": [-188.9, 196.6, -169.6],
-      "angle_deg": 92.0
-    }
-  },
+  "number": 5,
+  "found": true,
+  "tile": [5, 5],
+  "side": "center",
+  "pick":  {"x": -0.1831, "y": 0.1806, "yaw": -1.5958, "grasp": "across", "open_mm": 44.1},
+  "place": {"x": -0.16, "y": 0.32, "yaw": 3.1416, "release_mm": 40.1},
+  "aruco_error_mm": 1.8,
   "message": null
 }
 ```
 
-`arucos` contiene los centros de los marcadores detectados en la captura original,
-ordenados por ID. Incluye los IDs 0, 1, 2 y 3 que estén visibles; cada elemento
-contiene `id` y `center_px`. Si no se detecta ninguno, se envía una lista vacía.
+- `found`: `true` si hay movimiento (`N` en un extremo del juego, o juego vacío, y una ficha con `N` alcanzable y con espacio para la pinza).
+- `tile`: valores `[A, B]` de la ficha del pool; `A` es la mitad de arriba.
+- `side`: dónde se coloca, visto desde la cámara: `left`, `right` o `center` (juego vacío).
+- `pick.x`, `pick.y`: centro de la ficha a recoger, en m, marco `world` (= `base_link`). `pick.yaw`: dirección de la mitad con `N` ahora (rad en [−π, π)). `pick.grasp`: `across` (dedos en los lados largos) o `along` (en los extremos cortos). `pick.open_mm`: apertura de la pinza antes de bajar, sin tocar a las vecinas.
+- `place.x`, `place.y`, `place.yaw`: centro del hueco y dirección que debe tener la mitad con `N` al soltarla. `place.release_mm`: apertura al soltar.
+- `aruco_error_mm`: error RMS de los ArUco; por encima de ~5 mm hay que recalibrar.
+- `message`: `null` si hay movimiento; si no, el motivo en inglés.
 
-Cuando hay algo que avisar, `message` es un objeto en lugar de `null`:
+Casos sin movimiento (`found: false`, `pick` y `place` en `null`; `place` puede venir si el juego sí tiene el número pero el pool no):
 
-```json
-"message": {
-  "text": "Number 4 not found in the game",
-  "origin": "game"
-}
-```
-
-- `text`: descripción legible del aviso.
-- `origin` ∈ `game | pool | calibration | node`: de dónde viene el aviso. `calibration` cubre el caso de menos de 3 ArUco visibles (la consulta falla con error en vez de dar coordenadas dudosas). `node` no lo genera `run()`: lo pone `scripts/domino_node.py` cuando falla antes o durante la consulta (cámara, excepción en `run()`, número fuera de 0–6, nodo ocupado).
-
-Estructura: dos bloques **simétricos**, `game` y `pool`. Cada uno tiene el mismo esqueleto:
-- `found` (booleano): ¿se halló `N` en esa zona?
-- campos propios de la zona **adentro del bloque**: `side`/`robot_side`/`place_robot_mm` en `game`; `n_position`/`gripper_yaw_deg`/`place_rotation_deg` en `pool`.
-- `values`: la ficha encontrada (`[a, b]`).
-- `confidence`: de 0 a 1, el mínimo de las confianzas de lectura de las dos mitades.
-- `location`: mismo formato en ambos bloques (px, mesa, robot y ángulo de la ficha).
+| Caso | `message` |
+|------|-----------|
+| Faltan ArUco | `Only ArUco [...] visible, need 2 of [0, 1, 2]` |
+| `N` fuera de 0–6 | `Invalid number N (must be 0-6)` |
+| `N` no está en un extremo del juego | `Number N not found at the ends of the game` |
+| El lugar de la ficha nueva queda fuera de alcance | `Number N is at an end of the game the robot cannot reach` |
+| Hay manchas claras en la zona de juego pero no se leen fichas | `Game row not recognized (tiles touching or out of the zone?)` |
+| `N` en un extremo, pero no hay ficha con `N` en el pool | `No tile with number N in the pool` |
+| Las fichas con `N` del pool están fuera de alcance | `The tiles with number N in the pool are out of the robot's reach` |
+| Ninguna ficha con `N` tiene espacio para la pinza | `No tile with number N in the pool has room for the gripper` |
+| Foto no disponible (solo el nodo) | `Table camera not available` |
 
 Notas:
-- **Orden de `values` y sentido de `angle_deg`.** `angle_deg` (marco de la mesa: x a la derecha, y hacia abajo, positivo = horario; rango [0°, 360°)) es la dirección del vector que va del primer valor de `values` al segundo. En `game`, `values` va de izquierda a derecha (`[6, 4]` con `side: right`: el 4 está en la mitad derecha). En `pool`, va de arriba a abajo (`[4, 2]`: el 4 está arriba).
-- `n_position` ∈ `up | down`. En una ficha doble (ej. 4|4) siempre es `up`.
-- `gripper_yaw_deg` = giro de la pinza para **agarrar**: alinearse con el eje largo de la ficha. Es `angle_deg − 90°`, llevado a [-90°, 90°) por simetría de la pinza (0° con la ficha vertical).
-- `place_rotation_deg` = giro de la ficha para **colocarla**: dejarla alineada con la cadena y con su `N` hacia ella. Cálculo:
-  1. dirección hacia la mitad con `N` = `pool.location.angle_deg` si `n_position` es `down`, o ese ángulo + 180° si es `up`;
-  2. dirección objetivo = `game.location.angle_deg` si `game.side` es `left` (la mitad con `N` debe quedar a la derecha, hacia la cadena), o ese ángulo + 180° si es `right`;
-  3. `place_rotation_deg` = objetivo − dirección actual, llevado a [−180°, 180°).
-  Con la ficha vertical y la cadena horizontal da exactamente ±90° (`up` + `left` = +90°; `up` + `right` = −90°; `down` + `left` = −90°; `down` + `right` = +90°).
-- `place_robot_mm`: XYZ en el marco del robot del centro del hueco donde va la ficha nueva (ver decisión #19).
-- Si hay varias fichas del pool con `N`, solo se reporta la **más cercana al robot**.
-
-Casos sin resultado (los campos de la zona van en `null`):
-
-| Caso | `game.found` | `pool.found` | `message` |
-|------|--------------|--------------|-----------|
-| `N` no está en los extremos del juego, pero sí en el pool (el pool se busca igual) | `false` | `true` | `{"text": "Number 4 not found in the game", "origin": "game"}` |
-| `N` no está en los extremos del juego ni en el pool | `false` | `false` | `{"text": "Number 4 not found in the game", "origin": "game"}` |
-| `N` en un extremo, pero no hay ficha con `N` en el pool | `true` | `false` | `{"text": "No tile with number 4 found in the pool", "origin": "pool"}` |
-| Menos de 3 ArUco visibles (falla la calibración) | `null` | `null` | `{"text": "Fewer than 3 ArUco markers visible", "origin": "calibration"}` |
-| Error del nodo (cámara, excepción en `run()`, N inválido, ocupado). Solo `domino_node` | `null` | `null` | `{"text": "Cámara de la mesa no disponible", "origin": "node"}` |
-| Encontrado en ambas zonas | `true` | `true` | `null` |
-
-Cuando `N` está en el juego pero no en el pool, el bloque `game` queda completo (incluido `place_robot_mm`) y todos los campos de `pool` van en `null`.
+- Si hay varias fichas del pool con `N`, solo se reporta la **más cercana al robot** (distancia al eje de la base) que sea alcanzable y quepa la pinza.
+- `z` no viaja: la mesa es plana y la altura de agarre es una constante del robot.
 
 ## 4. Pipeline técnico (todo clásico)
 
 ```
 Captura (1 frame por consulta de N, robot en "home")
- └─► [A] Detección ArUco → homografía H (recalculada en cada captura) → imagen rectificada (cenital) + transformación mesa→robot
-      └─► [B] Segmentación de fichas (implementado en `src/tiles.py`, ver §6c y `docs/tiles.md`)
-            · gris + CLAHE + Otsu (fichas claras sobre fondo oscuro)
-            · morfología: cierre (rellena la barra central y los puntos) + apertura (ruido) → contornos
-            · filtro por área, solidez y relación de aspecto; se descartan los ArUco y lo que cae fuera de la zona segura
-            · cv2.minAreaRect → centro, ángulo, tamaño; clasificación por proporción largo/corto:
-              ficha suelta (1.4–3.2), par pegado (3.2–4.5), cadena (> 4.5), dos del pool pegadas (proporción baja y área de ~2 fichas)
-            · cadena: se endereza como tira, se detectan las juntas entre fichas (mínimos del perfil de brillo) avanzando de izquierda a derecha; el nº de fichas se calcula en cada imagen
-            · enderezar cada ficha (warpAffine) a un recorte canónico 2:1 (80×40 px)
-            · dividir por la línea central real (columna oscura y uniforme en la franja 40–60 %) → mitad A / mitad B
-      └─► [C] Conteo de puntos por mitad
-            · dentro del recorte: umbral inverso (puntos negros sobre marfil)
-            · SimpleBlobDetector o contornos + circularidad/área
-            · quitar la barra central (no es punto: es alargada)
-            · contar → 0..6
-            · validar con patrón geométrico (rejilla 3×3 de posiciones válidas)
-      └─► [D] Lógica de negocio
-            · clasificar fichas en zona juego vs pool (dos regiones en coordenadas de mesa, por centro de la ficha)
-            · ordenar fila de juego por eje X, identificar extremos
-            · si N no está en un extremo → reportar y terminar
-            · si está → lado, coordenadas; buscar en pool la ficha más cercana al robot con N
-            · generar JSON + imagen con overlay de resultados (para depuración y demo)
+ └─► [A] calibration.locate_table: ArUco en la foto original → homografía (px sin distorsión → mm de mesa) + pose de la cámara + error en mm
+      └─► calibration.warp_zone: vista cenital del juego y del pool a 3 px/mm, punto a punto con el modelo de la lente
+            └─► [B] Segmentación de fichas (`src/tiles.py`, ver `docs/tiles.md`)
+                  · gris + Otsu por zona (solo mesa oscura y fichas marfil; sin CLAHE)
+                  · morfología: cierre (rellena la barra central y los puntos) + apertura (ruido) → contornos
+                  · contorno del tamaño de una ficha, o de n fichas punta con punta → cajas
+                  · fichas pegadas (en L, T o de lado): costura en la máscara cruda → esquina interior → watershed
+                  · enderezar cada ficha, ubicar la barra central (fila más oscura)
+                  └─► [C] Conteo de puntos por mitad (`src/pips.py`)
+                        · umbral relativo al brillo del marfil de la mitad, contornos redondos de tamaño de punto
+                        · se descartan manchas que tocan el lado y alargadas (restos de la barra)
+                        └─► [D] Lógica de negocio (`src/logic.py`, `src/game_side.py`, `src/gripper.py`)
+                              · juego vacío → `GAME_START_ROBOT_MM`; con fichas → ¿N en la mitad exterior de un extremo? → lugar de la ficha nueva
+                              · si no → `found: false` y `message` (no se busca en el pool)
+                              · pool: ficha con N más cercana a la base, alcanzable y con espacio para la pinza
+                              · generar el JSON del contrato (+ imagen de depuración con `--debug`)
 ```
 
 ### Herramientas permitidas (sugeridas)
-`opencv-python` (incl. `cv2.aruco`, que es detección clásica, no una red), `numpy`, `scikit-image`, `scipy`, `matplotlib` para análisis.
+`opencv-python` (incl. `cv2.aruco`, que es detección clásica, no una red) y `numpy`.
 
 ## 5. División del trabajo
 
@@ -200,101 +150,102 @@ Captura (1 frame por consulta de N, robot en "home")
 
 | Rol | Módulo | Entregables | Dificultad |
 |-----|--------|-------------|-----------|
-| **P1 – Geometría y calibración** | [A] | Detección ArUco, homografía, rectificación y funciones `px→mesa_mm` y **`mesa→robot`** con **calibración automática continua** (ver §6b). Calibración de la cámara (tablero de ajedrez) solo si se necesita quitar distorsión. Validación de error en mm contra medidas reales. | Alta |
-| **P2 – Segmentación de fichas** | [B] | Detector de fichas robusto a iluminación/sombras. Salida: recorte enderezado + mitades + orientación. Asignar juego/pool por las regiones en coordenadas de mesa. | Media |
-| **P3 – Lectura de puntos** | [C] | Contador de puntos 0–6 por mitad, manejo de ficha blanca, validación por patrón, rotación de 180° (¿cuál mitad es cuál?). Matriz de confusión. **Además:** determinar `up/down` del `N` y el ángulo/yaw de la ficha del pool (usa el eje largo de la ficha de P2), y **en qué extremo del juego está el `N`** (`left`/`right`, `src/game_side.py`). | Media-alta (es el núcleo de precisión) |
-| **P4 – Lógica, integración y evaluación** | [D] + infra | Repo, CLI (`N` → captura → JSON), overlay de resultados, formato JSON, lógica del pool y de `place_robot_mm` (el lado izq/der de los extremos del juego lo da P3, `src/game_side.py`), dataset etiquetado a mano, métricas, demo y reporte. (La integración con el UR queda para después, ver §6b.) **Además:** PoC con red neuronal (ver §7). | Media-alta |
+| **P1 – Geometría y calibración** | [A] | `src/calibration.py`: detección de ArUco, homografía, vista cenital de cada zona y funciones mesa ↔ robot con **calibración automática en cada foto** (ver §6b). Calibración del lente con el tablero (`scripts/calibrate_camera.py`). Error en mm contra medidas reales (`aruco_error_mm`). | Alta |
+| **P2 – Segmentación de fichas** | [B] | `src/tiles.py`: detector de fichas robusto a luz/sombras y a fichas pegadas. Salida: caja, eje y mitades enderezadas de cada ficha de una zona. | Media |
+| **P3 – Lectura de puntos** | [C] | `src/pips.py`: contador de puntos 0–6 por mitad. `src/game_side.py`: extremos del juego, en qué lado está `N` y dónde colocar la ficha nueva. Matriz de confusión (`scripts/eval_pips.py`). | Media-alta (es el núcleo de precisión) |
+| **P4 – Lógica, integración y evaluación** | [D] + infra | `src/logic.py` (`pick` y `place` del contrato, pool más cercano alcanzable), `src/gripper.py` (espacio de la pinza), CLI (`src/main.py`), nodo ROS (`scripts/domino_node.py`), imagen de depuración, dataset etiquetado a mano, métricas, demo y reporte. **Además:** PoC con red neuronal (ver §7). | Media-alta |
 
 > Los módulos A, B y C son independientes si se acuerdan las interfaces desde el día 1 (§6), así nadie bloquea a nadie.
 
 ## 6. Interfaces entre módulos (acordar ya)
 
 ```python
-# A → todos
-rectify(frame) -> (warped_img, H)                     # P1
-px_to_table_mm(pt_px, H) -> (x_mm, y_mm)              # P1
-table_to_robot(pt_mm) -> (x, y, z)                    # P1 (calibración automática)
+# A → todos (P1, src/calibration.py)
+locate_table(frame) -> TableView                      # homografía, pose de la cámara, error en mm; CalibrationError si faltan ArUco
+warp_zone(frame, view, zone_robot) -> img             # vista cenital de una zona, 3 px/mm
+zone_px_to_table(pt, view, zone_robot) -> (x, y)      # px de la vista → mm de mesa (corrige el paralaje de la altura de la ficha)
+table_to_robot(pt_mm) -> (x, y)                       # mesa → marco robot (reflejo en x)
 
-# B
-detect_tiles(img, safe_zone=None) -> list[Tile]       # P2
-# Tile: contour, center_px, angle_deg, size_px=(corto, largo), crop (80x40, 2:1), halves=(crop_a, crop_b), reliable (False en la cadena)
+# B (P2, src/tiles.py)
+detect(view_img, hint) -> list[Tile]                  # hint: tiles.RIGHT (juego) o tiles.DOWN (pool)
+# Tile: center_px, axis (A → B), box (4 esquinas), values=(A, B), ok (False si una mitad tiene más de 6 puntos)
 
-# C
-read_half(crop_half) -> int  # 0..6, con confianza     # P3
+# C (P3, src/pips.py y src/game_side.py)
+count_pips(half) -> int                               # 0..6 (más de 6 = lectura dudosa)
+lado_del_juego(fichas_juego, N, view) -> (Placement | None, motivo | None)
 
-# D
-run(frame, N) -> Report (JSON del §3)                 # P4
+# D (P4, src/logic.py)
+run(frame, N, tile_detector=None, debug=None) -> dict # JSON del §3
 ```
 
 ### 6b. Preparación para el robot UR
 
-1. **Calibración mesa→robot, automática** (P1): los ArUco están fijos en la mesa, así que **una sola vez** se mide la posición de cada uno en el marco base del UR (con el TCP en freedrive, ≥ 3–4 marcadores) y se guarda en un archivo de configuración. Después, en **cada captura**, el sistema detecta los ArUco, recalcula la homografía imagen→mesa y la transformación mesa→robot (`cv2.findHomography` / Kabsch). Así, si la cámara se mueve, la calibración se corrige sola, sin intervención. Se reporta el error de reproyección de los marcadores y se avisa si supera un umbral.
-2. **Altura Z**: constante medida a mano (altura de la mesa + mitad del grosor de la ficha), configurable.
-3. **Orientación de pinza y de ficha** (P3): del ángulo de la ficha en el plano de la mesa se obtiene `gripper_yaw_deg` en [-90°, 90°) para agarrarla; con `n_position` (arriba/abajo), el lado del juego y el ángulo de la cadena se obtiene `place_rotation_deg` (cerca de ±90°) para colocarla con el `N` hacia la cadena (§3).
-4. **Comunicación con el UR: fuera de alcance por ahora.** Visión solo entrega el JSON del §3. Más adelante se publicará en un topic (ROS); al integrarlo, acordar unidades (mm vs m, grados vs radianes) y convención de ejes.
-5. **Captura segura**: el brazo puede tapar los ArUco y las fichas. El robot espera en una **pose "home"** fuera de la vista de la cámara, y solo se captura con el robot quieto. Si hay < 3 ArUco visibles, la consulta falla con un error claro (en lugar de dar coordenadas dudosas).
+1. **Calibración mesa→robot, automática** (P1): los ArUco están fijos en la mesa, así que **una sola vez** se mide la posición de cada uno en el marco base del UR (con el TCP en freedrive, corrigiendo la inclinación de la herramienta) y se guarda en `config.ARUCO_ROBOT_MM` (medido el 2026-12-10). Después, en **cada captura**, el sistema detecta los ArUco, recalcula la homografía imagen→mesa y la pose de la cámara. Así, si la cámara se mueve, la calibración se corrige sola. Se reporta el error de los marcadores en `aruco_error_mm`.
+2. **Altura Z**: no viaja; es una constante del robot.
+3. **Orientación de pinza y de ficha**: `pick.yaw` es la dirección de la mitad con `N` y `place.yaw` la que debe tener al soltarla; `grasp` (`across`/`along`) y las aperturas salen del espacio libre alrededor de la ficha (`src/gripper.py`).
+4. **Comunicación con el UR**: `scripts/domino_node.py` escucha `/domino/request` y publica `/domino/report` por rosbridge (puerto 9090); formato en `contract/topics.md`.
+5. **Captura segura**: el brazo puede tapar los ArUco y las fichas. El robot espera en una **pose "home"** fuera de la vista de la cámara, y solo se captura con el robot quieto. Si hay < 2 ArUco visibles, la consulta falla con un mensaje claro (en lugar de dar coordenadas dudosas).
 
 ### 6c. Estado de P2 – segmentación de fichas
 
-Detalle completo, con cómo probarlo, en [`docs/tiles.md`](docs/tiles.md). Código en `src/tiles.py`; depuración con `python scripts/debug_tiles.py` (recortes en `output/debug_crops/`).
+Detalle completo, con cómo probarlo, en [`docs/tiles.md`](docs/tiles.md). Código en `src/tiles.py`; depuración con `python -m scripts.debug_tiles` (vistas, máscaras y mitades en `output/`).
 
-**Entrada.** `detect_tiles` trabaja sobre la imagen que devuelve `calibration.rectify(scene)[0]` (P1), no sobre la foto de la cámara: se corrige la lente (`config/camera-1920x1080.yaml`), se detectan los 3 ArUco, se aplica la homografía al plano de la cara superior de las fichas (`RECTIFY_HEIGHT_MM`, 9 mm) y se remapea a 1448×990 px (mesa de 680×465 mm a 2.13 px/mm). En esa imagen una ficha mide ~51×103 px y `x_mm = x_px / 2.13`. Ojo: `rectify()` devuelve una tupla `(imagen, H)`.
+**Entrada.** `tiles.detect(view_img, hint)` trabaja sobre la vista cenital de **una zona** (`calibration.warp_zone`, P1; 3 px/mm), no sobre la foto de la cámara ni sobre la mesa completa: con las zonas solo hay mesa oscura y fichas, y los papeles de los ArUco no entran al umbral de Otsu. `hint` dice hacia dónde apunta A → B: `tiles.RIGHT` en el juego, `tiles.DOWN` en el pool.
 
 **Qué entrega a P3 y P4.**
-- `Tile.crop` (80×40, largo en horizontal) y `Tile.halves = (A, B)`, cortadas por la línea divisoria.
-- A/B depende del sentido del recorte, no del orden de la ficha. En la cadena el recorte puede salir girado 180° (el ángulo del eje es ~177°); P3 no debe asumir que A es la izquierda.
-- `Tile.reliable`: `True` en el pool, `False` en la cadena (segmentación pendiente de validar). P4 debe tratarla con cautela.
-- `center_px`, `angle_deg` y `size_px` para localización y orientación de pinza (P3/P4).
+- `Tile.center_px`, `axis` (A → B), `box` (4 esquinas) y `values = (A, B)`, ya leídos con `pips.count_pips`.
+- `Tile.ok = False` si una mitad muestra más de 6 puntos: `logic.py` descarta esas fichas.
+- `tile_from_box` / `tile_halves` permiten leer fichas a partir de cajas de otro detector (YOLO) y obtener las mitades para evaluar.
 
-**Cadena.** Las juntas entre fichas y la línea del centro de cada ficha se parecen mucho en el perfil de brillo, por eso fallaron los métodos que partían la cadena en trozos iguales o buscaban todos los valles. La solución: estimar el largo de ficha de la propia imagen (autocorrelación del perfil; nominal 103 px), y buscar cada junta un largo de ficha después de la anterior, empezando por un extremo. Así se sigue la curvatura y la perspectiva, no se confunde la línea del centro con una junta, y el número de fichas sale del recorrido (no está fijo en 10).
+**Fichas pegadas.** Una mancha que no es una ficha ni una fila se separa en cascada: costura en la máscara cruda (antes del cierre), corte desde la esquina interior (L o T) y watershed desde el núcleo de cada ficha.
 
-**Resultados** (sobre `assets/scene.png`): 20 fichas, 10 pool + 10 cadena. Línea divisoria al 49–51 % en la cadena y al 40–46 % en el pool (las mitades salen completas, pero la línea queda algo a la izquierda del centro). Prueba de recuento borrando fichas de la imagen real: de 1 a 10 fichas en la cadena (desde la derecha, desde la izquierda y dejando las del centro), escala ×0.85 a ×1.15 y giro de −12° a 20°: número correcto en 66 de 66 casos, con divisiones entre 46 y 54 %.
+**Resultados.** `tests/test_logic.py` lee bien todas las fichas de `assets/testlab1.jpg` (fila de 7 y pool de 3), `assets/20261211-171954-n5.jpg` (pool de 4) y las dos fichas pegadas en L de `assets/lab-2026-12-10.jpg`. Los números de la versión anterior (cadena por perfil de brillo, 66/66 casos) se midieron sobre `scene.png`, una escena de otro montaje que ya no está en el repo.
 
 **Pendiente / límites.**
-- Solo se probaron cadenas únicas, rectas o ligeramente curvas; una cadena con giro de 90° (dos tramos) no está cubierta.
-- Las pruebas borran fichas de una misma imagen; faltan fotos reales con menos fichas.
-- P1: `calibration.rectify()` sobre `assets/scene.png` avisa de un error de reproyección ArUco de 18.6 px (máximo 3.0). La segmentación no depende de ello para esta imagen, pero conviene revisar `ARUCO_TABLE_MM` y `ARUCO_SIZE_MM`.
-- Ajustar la división del pool hacia el 50 %.
+- Una fila de juego con giro de 90° (dos tramos) no está cubierta.
+- Faltan fotos con otra luz y otros acomodos.
 
-### 6d. Estado de P3 – lectura de puntos y orientación
+### 6d. Estado de P3 – lectura de puntos y lado del juego
 
-Detalle completo, con cómo correrlo y qué le toca a P4, en [`docs/pips.md`](docs/pips.md). Código en `src/pips.py` y `src/game_side.py`; evaluación con `python -m scripts.eval_pips`.
+Detalle completo, con cómo correrlo, en [`docs/pips.md`](docs/pips.md). Código en `src/pips.py` y `src/game_side.py`; evaluación con `python -m scripts.eval_pips`.
 
 **Hecho.**
-- `read_half(mitad) -> (valor 0..6, confianza)`: umbral relativo al brillo del marfil de la mitad, contornos, y filtros por área (relativa al tamaño de la mitad), borde, alargamiento y llenado. **40 de 40 mitades correctas** en `assets/scene.png` (etiquetas en `data/labels.json`), aunque los parámetros se ajustaron sobre esas mismas mitades.
-- Robustez medida con alteraciones sintéticas (`scripts/robust_pips.py`): aguanta brillo x0.3 a x1.5, ruido hasta sigma 40, desenfoque hasta 7, sombra hasta 0.5, tamaño x0.7 a x2.0 y giro hasta ±8°. La inclinación real de las filas de puntos en los recortes de la escena es de 1.3° (mediana) a 3.6° (máximo).
-- Orientación del pool: `n_position`, `gripper_yaw_deg`, `place_rotation_deg` y `angulo_arriba_abajo`. En el pool, la mitad A es la de arriba (más cerca del robot).
-- Lado del juego: `game_side.lado_del_juego` mira solo los dos extremos de la cadena. En la cadena, la mitad A es la derecha cuando `cos θ < 0`.
-- Los ángulos van en el marco de la mesa (decisión #21).
+- `pips.count_pips(mitad) -> int`: umbral relativo al brillo del marfil de la mitad, contornos, y filtros por área (relativa al ancho), lado y alargamiento. **28 de 28 mitades correctas** en `assets/testlab1.jpg` y `assets/20261211-171954-n5.jpg` (etiquetas en `data/labels.json`).
+- Robustez medida con alteraciones sintéticas (`scripts/robust_pips.py`): sin errores con brillo x0.3 a x1.5, tamaño x0.5 a x2.0, ruido hasta sigma 30 y desenfoque hasta 9; falla con sombra fuerte, contraste muy bajo y giros de 10° o más.
+- Lado del juego: `game_side.lado_del_juego` mira solo los dos extremos de la fila y calcula el lugar de la ficha nueva (`PLACE_GAP_MM`, alcance del robot).
 
 **Pendiente / límites.**
 - Validar la ficha blanca (0): hoy un recorte vacío también daría 0. Se deja para cuando las pruebas con fotos reales lo hagan necesario (P2 solo entrega fichas detectadas, no mesa vacía).
-- Una sola escena: faltan fotos con otras fichas y otra luz. Las etiquetas dependen del orden de `detect_tiles`.
-- Sombras fuertes (rampa hasta 0.3) y giros de 10° o más rompen la lectura.
-- El signo de los ángulos para el robot y `PLACE_GAP_MM` (provisional, 5 mm) se verifican con el UR.
+- Pocas fotos: faltan otras fichas, otra luz y otro acomodo. Las etiquetas van de izquierda a derecha en cada zona.
+- El signo de los `yaw` para el robot y `PLACE_GAP_MM` se verifican con el UR.
 
-Estructura sugerida del repo:
+Estructura del repo:
 
 ```
 proyecto/
 ├── PLAN.md
-├── data/            # imágenes/videos + labels.json (ground truth)
+├── contract/        # topics.md / topics.py: contrato con el robot (copia del repo del robot)
+├── data/            # labels.json (ground truth)
 ├── src/
 │   ├── calibration.py   # P1
 │   ├── tiles.py         # P2
 │   ├── pips.py          # P3
-│   ├── game_side.py     # P3 (lado del juego donde está el N)
+│   ├── game_side.py     # P3 (extremos del juego y lugar de la ficha nueva)
+│   ├── gripper.py       # P4 (espacio para los dedos de la RG2)
 │   ├── logic.py         # P4
+│   ├── neural_tiles.py  # P4 (detector YOLO opcional)
 │   └── main.py          # P4
+├── scripts/         # nodo ROS, depuración, evaluación, cámara y calibración del lente
+├── tests/
 ├── notebooks/       # experimentos
 └── poc_nn/          # solo pruebas de concepto con redes
 ```
 
 ## 7. ¿Y si queremos hacerlo también con redes neuronales?
 
-Sí hay espacio, pero **como comparación, no como entrega principal**. Propuesta (a cargo de P4, o de quien termine primero):
+Sí hay espacio, pero **como comparación, no como entrega principal**. `poc_nn/` entrena YOLO-seg de una clase `domino`; `src/neural_tiles.py` proyecta sus máscaras a las vistas cenitales de cada zona y `tiles.py` lee los puntos, así que la respuesta tiene el mismo contrato: `python -m src.main --vision nn --weights ...` o `scripts/domino_node.py --yolo`. Propuesta (a cargo de P4, o de quien termine primero):
 
-- Detector tipo YOLO (fichas + valor de cada mitad) con un dataset propio de ~100–200 imágenes.
+- Detector tipo YOLO con un dataset propio de ~100–200 imágenes.
 - Comparar contra el método clásico: precisión por mitad, tiempo de respuesta, robustez a luz.
 - Esto da una sección fuerte en el reporte ("clásico vs NN") sin romper la regla.
 
@@ -327,14 +278,14 @@ Las **pruebas de concepto rápidas** (ej. MediaPipe, YOLO preentrenado) también
 |--------|-----------|
 | Brillos/sombras sobre las fichas rompen el umbral | Umbral adaptativo, canal V/L, ecualización local (CLAHE); fijar exposición de la cámara |
 | Confundir la barra central con un punto | Filtrar por circularidad/área; excluir banda central |
-| Fichas muy juntas en la fila se fusionan en un solo contorno | Implementado en P2 (§6c): se endereza la cadena y se siguen las juntas entre fichas de izquierda a derecha, con el largo de ficha estimado de la propia imagen. Se probó la transformada de distancia y la partición en trozos iguales: no resolvían el corte de mitades |
+| Fichas muy juntas en la fila (o en L/T) se fusionan en un solo contorno | Implementado en P2 (§6c): costura en la máscara cruda, corte desde la esquina interior y watershed, en cascada |
 | Ficha blanca (0) vs. ficha mal segmentada | Validar que el recorte tenga estructura de ficha antes de decir "0" |
 | Ambigüedad 180° (¿cuál mitad es izquierda?) | Definir convención en la imagen rectificada (izq→der, arriba→abajo) |
 | Izquierda/derecha invertida entre cámara y robot | Reportar `side` (cámara) y `robot_side`; probar con una ficha de referencia |
 | Error de calibración cámara→robot hace que la pinza falle la ficha | Validar tocando puntos de prueba; tolerancia de la pinza vs error en mm; calibración automática en cada captura con umbral de error de reproyección |
-| Ficha del pool girada (no perfectamente vertical) | Usar ángulo de `minAreaRect` y reportar `gripper_yaw_deg`; no asumir vertical |
+| Ficha del pool girada (no perfectamente vertical) | Se usa el eje de la ficha (`Tile.axis`) y `pick.yaw`; no se asume vertical |
 | Error de ubicación en mm | Tamaño real de los ArUco medido con precisión; promediar varios frames de la misma consulta |
-| ArUco ocluido por el brazo robótico | Robot en "home" al capturar; exigir ≥ 3 marcadores visibles, o fallar con un mensaje claro |
+| ArUco ocluido por el brazo robótico | Robot en "home" al capturar; exigir ≥ 2 marcadores visibles (`MIN_ARUCO_VISIBLE`), o fallar con un mensaje claro |
 | Lectura inestable entre frames | Votación sobre 3–5 frames tomados en la misma consulta |
 
 ## 11. Entregables finales
